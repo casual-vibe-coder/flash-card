@@ -2,6 +2,7 @@ import { lookupPrompt, parseLookup, cardFromLookup, draftCard } from "./word-loo
 import DuplicateFinder from "./DuplicateFinder.jsx";
 import {findExistingWord,normalizeDuplicateText} from "./card-duplicates.js";
 import {vocabLooksTruncated,splitVocabBatch,presplitListBatches} from "./vocab-import-batching.js";
+import {SCIENCES,SCIENCE_LABEL,SCIENCE_AR,normalizeScience,detectStructure,carryStructure,structureHint,applyDefaults,groupByScience,cleanTag} from "./grammar-structure.js";
 import { arabicSearchQuery } from "./watch-search.js";
 import { WATCH_RESOURCES } from "./watch-resources.js";
 import useWatchProgress from "./useWatchProgress.js";
@@ -1762,6 +1763,60 @@ function RefactorSheet({card,onApply,onClose,trackUsage}) {
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────
+// GRAMMAR CARD EDITOR — fix the tags (science / lesson / section) or the content of a grammar card.
+// ─────────────────────────────────────────────────────────────
+function GrammarCardForm({card,onSave,onBack}) {
+  const [title,setTitle]=useState(card.english||"");
+  const [term,setTerm]=useState(card.arabicBase||"");
+  const [science,setScience]=useState(SCIENCES.includes(card.grammarScience)?card.grammarScience:"other");
+  const [lesson,setLesson]=useState(card.lesson||"");
+  const [section,setSection]=useState(card.section||"");
+  const [explanation,setExplanation]=useState(card.grammar?.explanation||"");
+  const [examples,setExamples]=useState((card.grammar?.examples||[]).map(e=>({ar:e.ar||"",en:e.en||""})));
+  const ok=title.trim()&&explanation.trim();
+  const setEx=(i,k,v)=>setExamples(p=>p.map((e,j)=>j===i?{...e,[k]:v}:e));
+  const save=()=>{
+    if(!ok) return;
+    onSave({...card,english:title.trim(),arabicBase:term.trim(),grammarScience:science,lesson:cleanTag(lesson),section:cleanTag(section),
+      grammar:{...(card.grammar||{}),explanation:explanation.trim(),examples:examples.filter(e=>e.ar.trim()).map(e=>({ar:e.ar.trim(),en:e.en.trim()}))}});
+  };
+  return (
+    <div className="screen" style={{padding:"18px 18px 24px",display:"flex",flexDirection:"column",gap:14,overflowY:"auto"}}>
+      <div style={{display:"flex",alignItems:"center",gap:10}}>
+        <button className="btn btn-ghost" onClick={onBack} style={{width:32,height:32}}><ArrowLeft size={14}/></button>
+        <div style={{fontFamily:"Lora,serif",fontSize:20,fontWeight:600}}>Edit grammar card</div>
+      </div>
+      <div style={{display:"flex",gap:7,flexWrap:"wrap"}}>
+        {[...SCIENCES,"other"].map(k=>(
+          <button key={k} className={`chip ${science===k?"chip-on":""}`} onClick={()=>setScience(k)} style={{padding:"6px 12px",fontSize:12.5}}>{SCIENCE_LABEL[k]}</button>
+        ))}
+      </div>
+      <div style={{display:"flex",gap:10}}>
+        <div style={{flex:1}}><label className="lbl">Lesson tag</label><input className="input" value={lesson} onChange={e=>setLesson(e.target.value)} placeholder="Level 9 · Lesson 7"/></div>
+        <div style={{flex:1}}><label className="lbl">Section</label><input className="input" value={section} onChange={e=>setSection(e.target.value)} placeholder="e.g. أنواع التشبيه"/></div>
+      </div>
+      <div><label className="lbl">Concept (front)</label><input className="input" value={title} onChange={e=>setTitle(e.target.value)}/></div>
+      <div><label className="lbl">Arabic term</label><input className="input ar" dir="rtl" value={term} onChange={e=>setTerm(e.target.value)} style={{fontSize:20}}/></div>
+      <div><label className="lbl">Explanation (back)</label><textarea className="input" rows={5} value={explanation} onChange={e=>setExplanation(e.target.value)} style={{resize:"vertical",lineHeight:1.6}}/></div>
+      <div>
+        <label className="lbl">Examples</label>
+        <div style={{display:"flex",flexDirection:"column",gap:9}}>
+          {examples.map((e,i)=>(
+            <div key={i} style={{background:"var(--surface2)",borderRadius:"var(--rs)",padding:"9px 10px",display:"flex",flexDirection:"column",gap:6}}>
+              <input className="input ar" dir="rtl" value={e.ar} onChange={ev=>setEx(i,"ar",ev.target.value)} placeholder="Arabic example" style={{fontSize:18}}/>
+              <div style={{display:"flex",gap:6}}><input className="input" value={e.en} onChange={ev=>setEx(i,"en",ev.target.value)} placeholder="Translation / how the rule applies" style={{flex:1,fontSize:13}}/>
+                <button className="btn btn-ghost" onClick={()=>setExamples(p=>p.filter((_,j)=>j!==i))} style={{width:30,height:30,color:"var(--weak)"}}><Trash2 size={13}/></button></div>
+            </div>
+          ))}
+          <button className="chip" onClick={()=>setExamples(p=>[...p,{ar:"",en:""}])} style={{alignSelf:"flex-start",padding:"5px 12px",fontSize:12}}>＋ Add example</button>
+        </div>
+      </div>
+      <button className="btn btn-primary" onClick={save} disabled={!ok} style={{padding:"13px",borderRadius:"var(--rs)",fontSize:14}}><Check size={15}/> Save changes</button>
     </div>
   );
 }
@@ -4478,17 +4533,21 @@ function DeckScreen({deck,cards,allDecks=[],onMoveCards,onUpdateCard,onSetCaptur
   const pct=cards.length>0?Math.round((known/cards.length)*100):0;
   const nahwCount=cards.filter(c=>c.grammarScience==="nahw").length;
   const sarfCount=cards.filter(c=>c.grammarScience==="sarf").length;
+  const balaghaCount=cards.filter(c=>c.grammarScience==="balagha").length;
+  const [lessonFilter,setLessonFilter]=useState("all");
+  const lessonTags=[...new Set(cards.map(c=>c.lesson).filter(Boolean))];
 
   const filteredCards=cards.filter(c=>{
     if(statusFilter==="due"&&c.srsNextReview&&c.srsNextReview>Date.now()) return false;
     if(statusFilter!=="all"&&statusFilter!=="due"&&c.status!==statusFilter) return false;
     if(scienceFilter!=="all"&&c.grammarScience!==scienceFilter) return false;
+    if(lessonFilter!=="all"&&(lessonFilter==="__none"?!!c.lesson:c.lesson!==lessonFilter)) return false;
     if(kindFilter!=="all"&&cardKind(c)!==kindFilter) return false;
     if(typeFilter!=="all"&&(c.wordType!==typeFilter)) return false;
     if(!search.trim()) return true;
     const q=search.toLowerCase();
     const nq=normalizeDuplicateText(search);
-    const hay=[c.english,c.arabicBase,c.surface,c.front,c.back,c.reference,c.notes,c.source?.text,c.source?.name,...Object.values(c.forms||{})].filter(v=>typeof v==="string"&&v);
+    const hay=[c.english,c.arabicBase,c.surface,c.front,c.back,c.reference,c.notes,c.lesson,c.section,c.grammar?.explanation,c.source?.text,c.source?.name,...Object.values(c.forms||{})].filter(v=>typeof v==="string"&&v);
     return hay.some(v=>v.toLowerCase().includes(q)||(nq&&normalizeDuplicateText(v).includes(nq)));
   }).sort((a,b)=>{
     if(sortBy==="newest"){ const ts=c=>Number(c.createdAt)||Number(String(c.id).replace(/\D/g,"").slice(0,13))||0; return ts(b)-ts(a); }
@@ -4611,11 +4670,21 @@ function DeckScreen({deck,cards,allDecks=[],onMoveCards,onUpdateCard,onSetCaptur
                 <button className="btn btn-primary btn-sm" disabled={!selected.size} onClick={()=>{setMoveIds([...selected]);setMoveTo("");}} style={{marginLeft:"auto"}}>Move {selected.size||""}</button>
               </div>
             )}
-            {deck.deckType==="grammar"&&(nahwCount>0||sarfCount>0)&&(
-              <div style={{display:"flex",gap:6,flexWrap:"wrap",marginTop:6}}>
-                {[["all","All Sciences"],["nahw",`نحو Nahw (${nahwCount})`],["sarf",`صرف Sarf (${sarfCount})`]].map(([k,label])=>(
+            {deck.deckType==="grammar"&&(nahwCount>0||sarfCount>0||balaghaCount>0||lessonTags.length>0)&&(
+              <div style={{display:"flex",gap:6,flexWrap:"wrap",marginTop:6,alignItems:"center"}}>
+                {[["all","All Sciences"],["nahw",`نحو Nahw (${nahwCount})`],["sarf",`صرف Sarf (${sarfCount})`],["balagha",`بلاغة Balagha (${balaghaCount})`]].filter(([k])=>k==="all"||({nahw:nahwCount,sarf:sarfCount,balagha:balaghaCount})[k]>0).map(([k,label])=>(
                   <button key={k} className={`chip ${scienceFilter===k?"chip-on":""}`} onClick={()=>setScienceFilter(k)} style={{padding:"5px 11px",fontSize:12}}>{label}</button>
                 ))}
+                {lessonTags.length>0&&(
+                  <select className="input" value={lessonFilter} onChange={e=>setLessonFilter(e.target.value)} style={{width:"auto",maxWidth:200,fontSize:12,padding:"5px 8px"}}>
+                    <option value="all">All lessons</option>
+                    {lessonTags.map(t=><option key={t} value={t}>{t}</option>)}
+                    {cards.some(c=>!c.lesson)&&<option value="__none">(no lesson tag)</option>}
+                  </select>
+                )}
+                {deck.deckType==="grammar"&&(scienceFilter!=="all"||lessonFilter!=="all")&&filteredCards.length>0&&onStartStudy&&(
+                  <button className="btn btn-primary btn-sm" onClick={()=>onStartStudy("all",true,filteredCards.map(c=>c.id))}><BookOpen size={12}/> Study these {filteredCards.length}</button>
+                )}
               </div>
             )}
           </div>
@@ -4634,11 +4703,12 @@ function DeckScreen({deck,cards,allDecks=[],onMoveCards,onUpdateCard,onSetCaptur
                   {c.needsLookup&&<span style={{fontSize:10,fontWeight:700,padding:"1px 7px",borderRadius:100,background:"var(--weak-bg)",color:"var(--weak)"}}>needs lookup</span>}
                   {c.grammarScience&&c.grammarScience!=="other"&&(
                     <span style={{fontSize:10,fontWeight:700,padding:"1px 7px",borderRadius:100,
-                      background:c.grammarScience==="nahw"?"var(--info-bg)":"var(--accent-bg)",
-                      color:c.grammarScience==="nahw"?"var(--info)":"var(--accent)"}}>
-                      {c.grammarScience==="nahw"?"نحو":"صرف"}
+                      background:c.grammarScience==="nahw"?"var(--info-bg)":c.grammarScience==="balagha"?"var(--harf-bg)":"var(--accent-bg)",
+                      color:c.grammarScience==="nahw"?"var(--info)":c.grammarScience==="balagha"?"var(--harf)":"var(--accent)"}}>
+                      {SCIENCE_AR[c.grammarScience]||c.grammarScience}
                     </span>
                   )}
+                  {c.lesson&&<span style={{fontSize:10,padding:"1px 7px",borderRadius:100,background:"var(--surface2)",color:"var(--text3)"}}>{c.lesson}</span>}
                   {c.srsNextReview&&(
                     <span style={{fontSize:10,color:c.srsNextReview<=Date.now()?"var(--info)":"var(--text3)"}}>
                       {c.srsNextReview<=Date.now()?"Due now":
@@ -5101,7 +5171,7 @@ Return ONLY valid JSON: {"sentence":"...","translation":"...","imagePrompt":"...
                 </>
               ):(
                 <>
-                  <div className="sec" style={{marginBottom:16}}>{isGrammar?<>Grammar · <span className="ar">قَوَاعِد</span></>:testForm?`${_learnerLang} · Give the ${FORM_LABELS[testForm]||testForm}`:_learnerLang}</div>
+                  <div className="sec" style={{marginBottom:16}}>{isGrammar?<>Grammar · <span className="ar">{SCIENCE_AR[card.grammarScience]||"قَوَاعِد"}</span>{card.lesson?` · ${card.lesson}`:""}</>:testForm?`${_learnerLang} · Give the ${FORM_LABELS[testForm]||testForm}`:_learnerLang}</div>
                   <div style={{fontFamily:"Lora,serif",fontSize:isGrammar?(card.english.length>40?22:28):38,fontWeight:600,lineHeight:1.25}}>{card.english}</div>
                   {isGrammar&&card.arabicBase&&<div className="ar" style={{fontSize:24,color:"var(--harf)",marginTop:10}}>{card.arabicBase}</div>}
                   <div style={{fontSize:12,color:"var(--text3)",marginTop:20,fontWeight:500}}>{isGrammar?"Recall the rule, then tap to check ↓":testForm?`Tap to reveal the ${FORM_LABELS[testForm]||testForm} ↓`:"Tap to reveal Arabic ↓"}</div>
@@ -9923,6 +9993,7 @@ function MasterReviewScreen({decks,cardStates,onBack,onSwipeCard,onUndoSwipe,onD
   // keeps re-claiming the front of every future rotation, starving other decks.
   const touchGoals=useRef({});
   const [refactorOpen,setRefactorOpen]=useState(false);
+  const [grammarSci,setGrammarSci]=useState("all"); // Grammar Review: all | nahw | sarf | balagha
 
   // Persist screen state only while a session is active or pausable; otherwise leave storage cleared
   useEffect(()=>{
@@ -10014,7 +10085,7 @@ function MasterReviewScreen({decks,cardStates,onBack,onSwipeCard,onUndoSwipe,onD
       const staleNewDecks=[...newPoolDecks].sort((a,b)=>(a.lastStudiedAt||0)-(b.lastStudiedAt||0));
       for(const deck of staleNewDecks) pool.push(...(cardStates[deck.id]||[]).filter(c=>c.wordType!=="grammar"));
     }
-    else if(startMode==="grammar") pool=[...sortByDueDate(grammarAllCards)];
+    else if(startMode==="grammar") pool=[...sortByDueDate(grammarAllCards.filter(c=>grammarSci==="all"||c.grammarScience===grammarSci))];
     else pool=[...sortByDueDate(vocabAllCards)];
     // Max Reviews Per Day also bites mid-session-limit: even if you asked
     // for 200 cards, once only 40 of today's budget are left, that's what
@@ -10322,7 +10393,7 @@ Return ONLY valid JSON: {"sentence":"...","translation":"...","imagePrompt":"...
           <span style={{fontSize:13,color:"var(--text2)",fontWeight:600}}>Card {idx+1} <span style={{color:"var(--text3)",fontWeight:400}}>of {sessionCards.length} · {sessionCards.length-idx-1} left</span></span>
           <div style={{display:"flex",alignItems:"center",gap:6}}>
             {onUpdateCard&&card&&card.wordType!=="grammar"&&card.wordType!=="manual"&&<button className="btn btn-ghost" onClick={()=>setRefactorOpen(true)} title="Re-factor this card" style={{width:32,height:32}}><RefreshCw size={14}/></button>}
-            {onEditCard&&card&&card.wordType!=="grammar"&&<button className="btn btn-ghost" onClick={()=>onEditCard(card._deckId,card.id)} title="Edit this card" style={{width:32,height:32}}><Edit3 size={14}/></button>}
+            {onEditCard&&card&&<button className="btn btn-ghost" onClick={()=>onEditCard(card._deckId,card.id)} title="Edit this card" style={{width:32,height:32}}><Edit3 size={14}/></button>}
             {onDeleteCard&&card&&<button className="btn btn-ghost" onClick={deleteMasterCard} title="Delete this card (10s undo)" style={{width:32,height:32,color:"var(--weak)"}}><Trash2 size={14}/></button>}
             <button className="btn btn-ghost" onClick={undoMasterSwipe} disabled={!swipeHist.current.length} title="Undo last swipe" style={{width:32,height:32,opacity:swipeHist.current.length?1:0.3}}><ArrowLeft size={14}/></button>
             <span style={{fontSize:12,color:"var(--text3)"}}><span style={{color:"var(--know)"}}>{results.known}✓</span> <span style={{color:"var(--weak)"}}>{results.weak}✗</span></span>
@@ -10679,6 +10750,14 @@ Return ONLY valid JSON: {"sentence":"...","translation":"...","imagePrompt":"...
           <div className="test-option" onClick={()=>{setMode("grammar");start("grammar");}}>
             <div style={{width:40,height:40,borderRadius:12,background:"var(--harf-bg)",display:"flex",alignItems:"center",justifyContent:"center"}}><span className="ar" style={{fontSize:17,color:"var(--harf)",fontWeight:700}}>ق</span></div>
             <div style={{flex:1}}><div style={{fontWeight:600,fontSize:14}}>Grammar Review</div><div style={{fontSize:12,color:"var(--text3)",marginTop:2}}>Due ({grammarDueCards.length}) · Weak ({grammarWeakCards.length}) · New ({grammarNewCards.length}) · {grammarAllCards.length} total</div></div>
+          </div>
+        )}
+        {grammarAllCards.length>0&&SCIENCES.filter(k=>grammarAllCards.some(c=>c.grammarScience===k)).length>0&&(
+          <div style={{display:"flex",gap:6,flexWrap:"wrap",alignItems:"center",marginTop:-4}}>
+            <span style={{fontSize:11.5,color:"var(--text3)"}}>Grammar Review covers:</span>
+            {[["all","All"],...SCIENCES.filter(k=>grammarAllCards.some(c=>c.grammarScience===k)).map(k=>[k,`${SCIENCE_AR[k]} ${grammarAllCards.filter(c=>c.grammarScience===k).length}`])].map(([k,l])=>(
+              <button key={k} className={`chip ${grammarSci===k?"chip-on":""}`} onClick={()=>setGrammarSci(k)} style={{padding:"4px 10px",fontSize:11.5}}>{l}</button>
+            ))}
           </div>
         )}
 
@@ -11542,26 +11621,29 @@ function DictationScreen({decks,cardStates,profile,onBack,onFinish,trackUsage,on
 // passes content arrays through to OpenRouter untouched. pdfjs-dist loads
 // lazily (dynamic import) so it adds nothing to the main bundle.
 // ─────────────────────────────────────────────────────────────
-const grammarPrompt=(nativeLanguage)=>{
+const grammarPrompt=(nativeLanguage,hint="")=>{
   const lang=nativeLanguage||"English";
   return `You are analyzing a learner's Arabic GRAMMAR notes from the curriculum "Al-ʿArabiyyah Bayna Yadayk" (Arabic Between Your Hands). The notes may contain explanations, tables, lists and example sentences — in ${lang}, Arabic, or both. Some input may be photographed/scanned pages.
 
 Extract every DISTINCT grammar concept/rule the notes cover. For each concept return:
 - "title": short name in ${lang}, with the Arabic grammar term in parentheses when it exists (e.g. "The Nominal Sentence (الجملة الاسمية)")
 - "arabicTerm": the Arabic name of the concept, fully voweled ("" if none)
-- "grammarScience": classify which traditional Arabic grammar science this concept belongs to — "nahw" (نحو, syntax: sentence structure, case endings/إعراب, agreement, particles governing case, word order) or "sarf" (صرف, morphology: word patterns/أوزان, verb conjugation, derivation, root-and-pattern formation). Use "other" only if the concept genuinely doesn't fit either (rare — most grammar concepts are one or the other).
+- "grammarScience": which of the THREE sciences the concept belongs to — "nahw" (نحو, syntax: sentence structure, case endings/إعراب, agreement, particles governing case, word order), "sarf" (صرف, morphology: word patterns/أوزان, verb conjugation, derivation, root-and-pattern formation) or "balagha" (بلاغة, rhetoric: علم البيان — simile تشبيه, metaphor استعارة, metonymy كناية, figurative language مجاز; علم المعاني — statement/performative خبر وإنشاء, purposes of speech, restriction قصر, brevity/prolixity إيجاز وإطناب, fronting/omission; علم البديع — antithesis طباق, parallelism مقابلة, paronomasia جناس, rhymed prose سجع, and eloquence فصاحة). The notes are often organized by science, so use headings like "النحو / الصرف / البلاغة" when present. Use "other" only if the concept truly fits none.
+- "lesson": the lesson/unit this concept is taught in, copied from the notes' heading (e.g. "الدرس السابع", "Lesson 7", "Unit 3 · Lesson 2") — "" if the notes give none and no lesson context is supplied below
+- "section": the chapter/sub-heading inside that lesson (e.g. "أنواع التشبيه") — "" if none
 - "explanation": a clear, learner-friendly explanation in ${lang} (2–5 sentences). Any Arabic inside it MUST be fully voweled.
 - "examples": 2–4 example sentences as {"ar":"...","en":"..."} (the "en" field's translation should also be in ${lang}) — prefer examples taken from the notes themselves (complete/fix them if truncated). Every Arabic word MUST carry full tashkeel — no bare letters.
 
 SEGMENTATION — how big should one card be? This differs by science, based on how real Arabic grammar curricula actually atomize material (e.g. classical commentaries on al-Ājrūmiyyah for nahw, and Fundamentals of Classical Arabic-style texts for ṣarf):
 - For NAHW: segment at the CHAPTER/CATEGORY level, not the individual-item level. When a chapter covers a small closed set of items that all share the SAME grammatical behavior (e.g. "inna and its sisters" — inna/anna/lakinna/ka'anna/layta/la'alla all govern case the same way; "kāna and its sisters"; "ẓanna and its sisters"), that whole set is ONE card — the shared RULE is the teaching point, not each individual particle's own meaning. Cover 2-4 of the member items across the "examples" array rather than making a separate card per item. Reference topic granularity (roughly one card each): the nominal sentence, the verbal sentence, signs of the noun/verb/particle, inflection (إعراب) and its types, kāna and its sisters, inna and its sisters, ẓanna and its sisters, the subject (فاعل), the deputy subject/passive (نائب الفاعل), the nominal subject and predicate, the adjective (نعت), definite/indefinite, particles of conjunction, emphasis (توكيد), the substitute (بدل), each distinct object type (مفعول به/مطلق/فيه/له/معه), the circumstantial adverb (حال), disambiguation (تمييز), the exception (استثناء), the vocative (منادى).
 - For ṢARF: segment at the individual PRINCIPLE/RULE level, even within one broader topic (e.g. one verb form). Each distinct morphological fact is independently testable and gets its own card: how a form's past tense is produced, how its present tense is produced, its masdar pattern, its active participle, its passive participle, how its passive voice is formed, its command form, its prohibition form — these are each ONE card, not lumped into a single "Verb Form II" mega-card. Do NOT turn full conjugation tables into cards — those are reference/drill material, not discrete concepts.
+- For BALAGHA: segment at the individual TERM/RULE level. Each distinct term gets its own card: its definition, its parts/pillars (e.g. أركان التشبيه), each TYPE as its own card (e.g. تشبيه مفصل / مجمل / مرسل / مؤكد / بليغ; استعارة تصريحية vs مكنية; the kinds of كناية; each محسن بديعي such as طباق, مقابلة, جناس, سجع), the rules for when/why it is used, and the conditions of eloquence (فصاحة الكلمة / الكلام / المتكلم and their defects). In "explanation" give the definition, then WHAT IT ADDS (its rhetorical effect); in "examples" give 2–4 fully-voweled examples from the notes where possible, each "en" saying how the figure works in that example.
 
 Rules:
 - ONE card per distinct concept (per the science-specific granularity above) — merge duplicates and repeats.
 - Only concepts actually present in the notes — do NOT invent unrelated material.
 - Modern Standard Arabic, Bayna-Yadayk register.
-Return ONLY valid JSON: [{"title":"...","arabicTerm":"...","grammarScience":"nahw|sarf|other","explanation":"...","examples":[{"ar":"...","en":"..."}]}]`;
+Return ONLY valid JSON: [{"title":"...","arabicTerm":"...","grammarScience":"nahw|sarf|balagha|other","lesson":"...","section":"...","explanation":"...","examples":[{"ar":"...","en":"..."}]}]${hint?`\n\nSTRUCTURE CONTEXT (from the learner / earlier pages): ${hint}`:""}`;
 };
 
 // ─────────────────────────────────────────────────────────────
@@ -11626,24 +11708,26 @@ Return ONLY valid JSON: [{"wordType":"noun|verb|adjective","english":"...","arab
 // longer aborts the whole file and silently discards every page already
 // read before it; failures are collected in `pageErrors` and returned
 // alongside whatever DID succeed, instead of being thrown.
-async function extractPdfPages(file,onProgress){
+async function extractPdfPages(file,onProgress,opts={}){
+  const {maxPages:cap=60,from=1,to=null,forceImage=false}=opts;
   const pdfjs=await import("pdfjs-dist");
   const workerUrl=(await import("pdfjs-dist/build/pdf.worker.min.mjs?url")).default;
   pdfjs.GlobalWorkerOptions.workerSrc=workerUrl;
   const docPdf=await pdfjs.getDocument({data:await file.arrayBuffer()}).promise;
-  const maxPages=Math.min(docPdf.numPages,60);
+  const firstPage=Math.max(1,Math.min(from,docPdf.numPages));
+  const maxPages=Math.min(docPdf.numPages,to?Math.max(firstPage,to):docPdf.numPages,firstPage+cap-1);
   const pages=[];
   const pageErrors=[];
-  for(let i=1;i<=maxPages;i++){
+  for(let i=firstPage;i<=maxPages;i++){
     onProgress&&onProgress(`Reading "${file.name}" — page ${i}/${maxPages}…`);
     try{
       const page=await docPdf.getPage(i);
       const tc=await page.getTextContent();
       const text=tc.items.map(it=>it.str).join(" ").replace(/\s+/g," ").trim();
-      if(text.length>=120){
+      if(text.length>=120&&!forceImage){
         pages.push({type:"text",text,source:file.name,page:i});
       } else {
-        const vp=page.getViewport({scale:1.6});
+        const vp=page.getViewport({scale:forceImage?1.8:1.6});
         const canvas=document.createElement("canvas");
         canvas.width=vp.width;canvas.height=vp.height;
         await page.render({canvasContext:canvas.getContext("2d"),viewport:vp}).promise;
@@ -11653,7 +11737,7 @@ async function extractPdfPages(file,onProgress){
       pageErrors.push(`"${file.name}" page ${i} couldn't be read: ${err?.message||"unknown error"}`);
     }
   }
-  if(docPdf.numPages>maxPages) pageErrors.push(`"${file.name}" has ${docPdf.numPages} pages — only the first ${maxPages} were imported (pages ${maxPages+1}–${docPdf.numPages} were skipped).`);
+  if(!to&&docPdf.numPages>maxPages) pageErrors.push(`"${file.name}" has ${docPdf.numPages} pages — pages ${firstPage}–${maxPages} were imported; use the page range to import pages ${maxPages+1}–${docPdf.numPages}.`);
   return {pages,pageErrors};
 }
 
@@ -11669,13 +11753,24 @@ function labelForBatch(b){
 // Send one batch to Claude and return its parsed concept/card array. Shared
 // by the initial run() loop and the per-warning retry so both paths fail
 // and succeed identically.
-async function generateConceptsForBatch(b,trackUsage,nativeLanguage){
-  const prompt=grammarPrompt(nativeLanguage);
+async function generateConceptsForBatch(b,trackUsage,nativeLanguage,hint="",depth=0){
+  const prompt=grammarPrompt(nativeLanguage,hint);
   const raw=b.type==="text"
-    ?await callClaude(`${prompt}\n\nTHE LEARNER'S NOTES:\n\n${b.text}`,3000,"grammar",trackUsage)
-    :await callClaudeVision([{type:"text",text:prompt+"\n\nThe learner's notes are in the attached page image(s)."},...b.images.map(u=>({type:"image_url",image_url:{url:u}}))],3000,"grammar",trackUsage);
+    ?await callClaude(`${prompt}\n\nTHE LEARNER'S NOTES:\n\n${b.text}`,3500,"grammar",trackUsage)
+    :await callClaudeVision([{type:"text",text:prompt+"\n\nThe learner's notes are in the attached page image(s)."},...b.images.map(u=>({type:"image_url",image_url:{url:u}}))],3500,"grammar",trackUsage);
   const arr=extractJSON(raw);
   if(!Array.isArray(arr)) throw new Error("Response was not a list");
+  // A reply that hit the token cap is silently repaired by extractJSON (tail dropped). Re-ask in
+  // smaller pieces so no concept is lost; flag it if it can't be split any further.
+  if(vocabLooksTruncated(raw)){
+    const halves=depth<5?splitVocabBatch(b):null;
+    if(halves){
+      const out=[];
+      for(const h of halves) out.push(...await generateConceptsForBatch(h,trackUsage,nativeLanguage,hint,depth+1));
+      return out;
+    }
+    arr.truncated=true;
+  }
   return arr;
 }
 async function generateVocabForBatch(b,trackUsage,nativeLanguage,depth=0){
@@ -11725,18 +11820,28 @@ function GrammarImportScreen({onBack,trackUsage,onSave,targetDeck,nativeLanguage
   const [warnings,setWarnings]=useState([]);
   const [deckTitle,setDeckTitle]=useState(targetDeck?targetDeck.title:"Grammar — Bayna Yadayk");
   const [expanded,setExpanded]=useState(-1);
+  const [defSci,setDefSci]=useState("auto");      // auto | nahw | sarf | balagha
+  const [defLesson,setDefLesson]=useState("");     // used when the notes don't name a lesson
+  const [pageFrom,setPageFrom]=useState("");
+  const [pageTo,setPageTo]=useState("");
+  const [asImages,setAsImages]=useState(true);     // read PDF pages as pictures (Arabic text extraction is unreliable)
+  const [splitDecks,setSplitDecks]=useState(true); // one deck per science
+  const [tab,setTab]=useState("all");
+  const [bulkLesson,setBulkLesson]=useState("");
   const fileRef=useRef(null);
   const cancelRef=useRef(false);
 
   useEffect(()=>()=>{cancelRef.current=true;},[]);
 
-  const normalizeConcept=(c)=>({
+  const normalizeConcept=(c)=>applyDefaults({
     title:String(c?.title||"").trim(),
     arabicTerm:String(c?.arabicTerm||"").trim(),
-    grammarScience:["nahw","sarf"].includes(c?.grammarScience)?c.grammarScience:"other",
+    grammarScience:normalizeScience(c?.grammarScience),
+    lesson:c?.lesson,
+    section:c?.section,
     explanation:String(c?.explanation||"").trim(),
     examples:Array.isArray(c?.examples)?c.examples.filter(e=>e&&e.ar).map(e=>({ar:String(e.ar).trim(),en:String(e.en||"").trim()})).slice(0,4):[],
-  });
+  },{science:defSci,lesson:defLesson});
 
   const run=async()=>{
     if(!pasted.trim()&&files.length===0){showToast("Add a PDF, images, or paste your notes first.","error");return;}
@@ -11749,7 +11854,7 @@ function GrammarImportScreen({onBack,trackUsage,onSave,targetDeck,nativeLanguage
       for(const f of files){
         if(cancelRef.current) return;
         if(f.type==="application/pdf"||/\.pdf$/i.test(f.name)){
-          const {pages:pdfPages,pageErrors}=await extractPdfPages(f,setProgress);
+          const {pages:pdfPages,pageErrors}=await extractPdfPages(f,setProgress,{maxPages:250,from:Number(pageFrom)||1,to:Number(pageTo)||null,forceImage:asImages});
           pages.push(...pdfPages); warns.push(...pageErrors.map(message=>({id:Math.random().toString(36).slice(2),message,batch:null})));
         } else if(f.type.startsWith("image/")){
           setProgress(`Preparing image "${f.name}"…`);
@@ -11777,14 +11882,22 @@ function GrammarImportScreen({onBack,trackUsage,onSave,targetDeck,nativeLanguage
       }
       if(batches.length===0&&warns.length===0) throw new Error("Nothing readable found in the input.");
 
-      // 3) Generate per batch, accumulate + dedupe by title
+      // 3) Generate per batch, accumulate + dedupe by title. `ctx` is the science/lesson we are
+      // "in" — detected from headings and carried batch to batch, so a long PDF keeps its place.
       const seen=new Map();
+      let ctx={science:"",lesson:"",section:""};
+      const defaults={science:defSci,lesson:defLesson};
       for(let i=0;i<batches.length;i++){
         if(cancelRef.current) return;
         const b=batches[i];
-        setProgress(`Analyzing ${b.type==="images"?"screenshot":"notes"} batch ${i+1}/${batches.length} (${labelForBatch(b)}) — ${seen.size} concepts so far…`);
+        const hint=structureHint(ctx,defaults);
+        setProgress(`Analyzing ${b.type==="images"?"page images":"notes"} batch ${i+1}/${batches.length} (${labelForBatch(b)}) — ${seen.size} concepts so far…`);
         try{
-          const arr=await generateConceptsForBatch(b,trackUsage,nativeLanguage);
+          const arr=await generateConceptsForBatch(b,trackUsage,nativeLanguage,hint);
+          if(arr.truncated) warns.push({id:Math.random().toString(36).slice(2),message:`${labelForBatch(b)}: the AI's answer was cut off, so some concepts may be missing. Retry, or import a smaller page range.`,batch:b,hint});
+          if(b.type==="text") ctx=carryStructure(ctx,b.text);
+          const lastC=arr.length?normalizeConcept(arr[arr.length-1]):null;
+          if(lastC){ if(lastC.lesson) ctx={...ctx,lesson:lastC.lesson}; if(SCIENCES.includes(lastC.grammarScience)) ctx={...ctx,science:lastC.grammarScience}; }
           for(const rawC of arr){
             const c=normalizeConcept(rawC);
             if(!c.title||!c.explanation) continue;
@@ -11794,7 +11907,7 @@ function GrammarImportScreen({onBack,trackUsage,onSave,targetDeck,nativeLanguage
             if(!prev||c.explanation.length+c.examples.length*50>prev.explanation.length+prev.examples.length*50) seen.set(key,c);
           }
         }catch(err){
-          warns.push({id:Math.random().toString(36).slice(2),message:`${labelForBatch(b)} failed: ${err?.message||"unknown error"}`,batch:b});
+          warns.push({id:Math.random().toString(36).slice(2),message:`${labelForBatch(b)} failed: ${err?.message||"unknown error"}`,batch:b,hint});
         }
       }
       if(cancelRef.current) return;
@@ -11818,7 +11931,7 @@ function GrammarImportScreen({onBack,trackUsage,onSave,targetDeck,nativeLanguage
     if(!w.batch||w.retrying) return;
     setWarnings(p=>p.map(x=>x.id===w.id?{...x,retrying:true}:x));
     try{
-      const arr=await generateConceptsForBatch(w.batch,trackUsage,nativeLanguage);
+      const arr=await generateConceptsForBatch(w.batch,trackUsage,nativeLanguage,w.hint||"");
       const fresh=arr.map(normalizeConcept).filter(c=>c.title&&c.explanation);
       setConcepts(prev=>{
         const seen=new Map(prev.map(c=>[c.title.toLowerCase().replace(/[^a-z؀-ۿ]+/g,""),c]));
@@ -11840,11 +11953,20 @@ function GrammarImportScreen({onBack,trackUsage,onSave,targetDeck,nativeLanguage
     const ts=Date.now();
     const cards=concepts.map((c,i)=>({
       id:`c${ts}-${i}`, wordType:"grammar", english:c.title, arabicBase:c.arabicTerm||"",
-      grammarScience:c.grammarScience||"other",
+      grammarScience:c.grammarScience||"other", lesson:cleanTag(c.lesson), section:cleanTag(c.section),
       forms:{}, grammar:{explanation:c.explanation,examples:c.examples}, status:"new",
     }));
-    onSave(deckTitle.trim()||"Grammar",cards,targetDeck||null);
+    const base=deckTitle.trim()||"Grammar";
+    if(!targetDeck&&splitDecks){
+      // One deck per science: "Grammar — Nahw", "Grammar — Sarf", "Grammar — Balagha"
+      const groups=Object.entries(groupByScience(cards)).map(([sci,cs])=>({title:`${base} — ${SCIENCE_LABEL[sci].replace(/^[^ ]+ /,"")}`,cards:cs}));
+      if(groups.length>1){ onSave(base,cards,null,groups); return; }
+    }
+    onSave(base,cards,targetDeck||null);
   };
+  const sciStyle=sci=>sci==="nahw"?{bg:"var(--info-bg)",fg:"var(--info)",bd:"var(--info-border)"}:sci==="sarf"?{bg:"var(--accent-bg)",fg:"var(--accent)",bd:"var(--accent-border)"}:sci==="balagha"?{bg:"var(--harf-bg)",fg:"var(--harf)",bd:"var(--harf-border)"}:{bg:"var(--surface2)",fg:"var(--text3)",bd:"var(--border)"};
+  const sciCount=sci=>concepts.filter(c=>(c.grammarScience||"other")===sci).length;
+  const visible=concepts.map((c,i)=>({c,i})).filter(({c})=>tab==="all"||(c.grammarScience||"other")===tab);
 
   return (
     <div className="screen">
@@ -11880,6 +12002,34 @@ function GrammarImportScreen({onBack,trackUsage,onSave,targetDeck,nativeLanguage
               ))}
             </div>
           )}
+          <div style={{background:"var(--surface)",border:"1.5px solid var(--border)",borderRadius:"var(--r)",padding:"13px 15px",display:"flex",flexDirection:"column",gap:11}}>
+            <div className="sec" style={{margin:0}}>Tagging &amp; options</div>
+            <div>
+              <div style={{fontSize:12,color:"var(--text3)",marginBottom:6}}>Which science is this material? Auto-detect reads the headings (النحو / الصرف / البلاغة) as it goes.</div>
+              <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>
+                {[["auto","Auto-detect"],["nahw","نحو Nahw"],["sarf","صرف Sarf"],["balagha","بلاغة Balagha"]].map(([k,l])=>(
+                  <button key={k} className={`chip ${defSci===k?"chip-on":""}`} onClick={()=>setDefSci(k)} style={{padding:"5px 11px",fontSize:12}}>{l}</button>
+                ))}
+              </div>
+            </div>
+            <div>
+              <div style={{fontSize:12,color:"var(--text3)",marginBottom:6}}>Lesson tag to use when the notes don't name one (optional) — e.g. “Level 9 · Lesson 7”</div>
+              <input className="input" value={defLesson} onChange={e=>setDefLesson(e.target.value)} placeholder="Level 9 · Lesson 7" style={{fontSize:13}}/>
+            </div>
+            {files.some(f=>f.type==="application/pdf"||/\.pdf$/i.test(f.name))&&(<>
+              <div style={{display:"flex",gap:8,alignItems:"center",fontSize:12.5,color:"var(--text2)"}}>
+                PDF pages
+                <input className="input" type="number" min="1" value={pageFrom} onChange={e=>setPageFrom(e.target.value)} placeholder="from" style={{width:78,fontSize:13}}/>
+                to
+                <input className="input" type="number" min="1" value={pageTo} onChange={e=>setPageTo(e.target.value)} placeholder="to" style={{width:78,fontSize:13}}/>
+                <span style={{fontSize:11,color:"var(--text3)"}}>blank = all (up to 250)</span>
+              </div>
+              <label style={{display:"flex",gap:8,alignItems:"flex-start",fontSize:12.5,color:"var(--text2)",lineHeight:1.5,cursor:"pointer"}}>
+                <input type="checkbox" checked={asImages} onChange={e=>setAsImages(e.target.checked)} style={{marginTop:3}}/>
+                <span>Read PDF pages as pictures <span style={{color:"var(--text3)"}}>(recommended for Arabic — text copied out of Arabic PDFs is often scrambled; uses more AI credits on long files)</span></span>
+              </label>
+            </>)}
+          </div>
           <div>
             <div className="sec">Or paste your notes</div>
             <textarea value={pasted} onChange={e=>setPasted(e.target.value)} rows={6} placeholder="Paste grammar explanations, rules, examples…"
@@ -11916,6 +12066,17 @@ function GrammarImportScreen({onBack,trackUsage,onSave,targetDeck,nativeLanguage
               )}
             </div>
           ))}
+          <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>
+            {[["all",`All (${concepts.length})`],["nahw",`نحو (${sciCount("nahw")})`],["sarf",`صرف (${sciCount("sarf")})`],["balagha",`بلاغة (${sciCount("balagha")})`],["other",`Other (${sciCount("other")})`]].filter(([k])=>k==="all"||sciCount(k)>0).map(([k,l])=>(
+              <button key={k} className={`chip ${tab===k?"chip-on":""}`} onClick={()=>setTab(k)} style={{padding:"5px 11px",fontSize:12}}>{l}</button>
+            ))}
+          </div>
+          {concepts.some(c=>!c.lesson)&&(
+            <div style={{display:"flex",gap:7,alignItems:"center"}}>
+              <input className="input" value={bulkLesson} onChange={e=>setBulkLesson(e.target.value)} placeholder="Lesson tag for cards without one" style={{flex:1,fontSize:12.5}}/>
+              <button className="btn" disabled={!bulkLesson.trim()} onClick={()=>setConcepts(p=>p.map(c=>c.lesson?c:{...c,lesson:cleanTag(bulkLesson)}))} style={{fontSize:12,background:"var(--surface2)",color:"var(--text2)",padding:"8px 12px"}}>Apply to {concepts.filter(c=>!c.lesson).length} untagged</button>
+            </div>
+          )}
           {!targetDeck&&(
             <div>
               <div className="sec">Deck name</div>
@@ -11923,8 +12084,13 @@ function GrammarImportScreen({onBack,trackUsage,onSave,targetDeck,nativeLanguage
                 style={{width:"100%",background:"var(--surface)",border:"1.5px solid var(--border)",borderRadius:"var(--rs)",padding:"11px 13px",fontSize:14,color:"var(--text)",fontWeight:600}}/>
             </div>
           )}
+          {!targetDeck&&new Set(concepts.map(c=>c.grammarScience||"other")).size>1&&(
+            <label style={{display:"flex",gap:8,alignItems:"center",fontSize:12.5,color:"var(--text2)",cursor:"pointer"}}>
+              <input type="checkbox" checked={splitDecks} onChange={e=>setSplitDecks(e.target.checked)}/> Split into one deck per science (Nahw / Sarf / Balagha)
+            </label>
+          )}
           <div style={{display:"flex",flexDirection:"column",gap:8}}>
-            {concepts.map((c,i)=>(
+            {visible.map(({c,i})=>(
               <div key={i} style={{background:"var(--surface)",border:"1px solid var(--border)",borderRadius:"var(--rs)",padding:"12px 14px"}}>
                 <div style={{display:"flex",alignItems:"center",gap:8}}>
                   <button onClick={()=>setExpanded(expanded===i?-1:i)} style={{flex:1,display:"flex",alignItems:"center",gap:8,background:"none",border:"none",cursor:"pointer",textAlign:"left",padding:0,color:"var(--text)"}}>
@@ -11934,17 +12100,20 @@ function GrammarImportScreen({onBack,trackUsage,onSave,targetDeck,nativeLanguage
                   </button>
                   <span onClick={(e)=>{
                       e.stopPropagation();
-                      const next={nahw:"sarf",sarf:"other",other:"nahw"}[c.grammarScience||"other"];
+                      const order=["nahw","sarf","balagha","other"];
+                      const next=order[(order.indexOf(c.grammarScience||"other")+1)%order.length];
                       setConcepts(p=>p.map((x,j)=>j===i?{...x,grammarScience:next}:x));
                     }}
                     title="Tap to change — AI classification, correct it if it's wrong"
-                    style={{fontSize:10,fontWeight:700,padding:"2px 8px",borderRadius:100,cursor:"pointer",flexShrink:0,
-                      background:c.grammarScience==="nahw"?"var(--info-bg)":c.grammarScience==="sarf"?"var(--accent-bg)":"var(--surface2)",
-                      color:c.grammarScience==="nahw"?"var(--info)":c.grammarScience==="sarf"?"var(--accent)":"var(--text3)",
-                      border:`1px solid ${c.grammarScience==="nahw"?"var(--info-border)":c.grammarScience==="sarf"?"var(--accent-border)":"var(--border)"}`}}>
-                    {c.grammarScience==="nahw"?"نحو Nahw":c.grammarScience==="sarf"?"صرف Sarf":"Other"}
+                    style={{fontSize:10,fontWeight:700,padding:"2px 8px",borderRadius:100,cursor:"pointer",flexShrink:0,background:sciStyle(c.grammarScience).bg,color:sciStyle(c.grammarScience).fg,border:`1px solid ${sciStyle(c.grammarScience).bd}`}}>
+                    {SCIENCE_LABEL[c.grammarScience||"other"]}
                   </span>
                   <button className="btn btn-ghost" title="Remove" onClick={()=>{setConcepts(p=>p.filter((_,j)=>j!==i));setExpanded(-1);}} style={{width:28,height:28,color:"var(--weak)"}}><Trash2 size={13}/></button>
+                </div>
+                <div style={{display:"flex",gap:7,marginTop:7,alignItems:"center"}}>
+                  <input value={c.lesson||""} onChange={e=>setConcepts(p=>p.map((x,j)=>j===i?{...x,lesson:e.target.value}:x))} placeholder="lesson tag"
+                    style={{flex:1,minWidth:0,fontSize:11.5,padding:"3px 8px",border:"1px solid var(--border)",borderRadius:100,background:"var(--surface2)",color:"var(--text2)"}}/>
+                  {c.section&&<span style={{fontSize:11,color:"var(--text3)",whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis",maxWidth:"45%"}}>{c.section}</span>}
                 </div>
                 {expanded===i&&(
                   <div style={{marginTop:10,display:"flex",flexDirection:"column",gap:8}}>
@@ -12933,9 +13102,19 @@ export default function App() {
 
   // Save grammar cards from the Grammar Import screen — either into a brand
   // new deckType:"grammar" deck or appended to an existing grammar deck.
-  const saveGrammarDeck=async(title,cards,target)=>{
+  const saveGrammarDeck=async(title,cards,target,groups=null)=>{
     let newDecks=decks,newCardStates,touchedId;
-    if(target){
+    let touchedIds=null;
+    if(!target&&groups&&groups.length){
+      // One new grammar deck per science
+      const ts=Date.now();
+      const made=groups.map((gr,k)=>({id:`d${ts}${k}`,title:gr.title,createdAt:ts+k,deckType:"grammar"}));
+      newDecks=[...made,...decks];
+      newCardStates={...cardStates};
+      made.forEach((d,k)=>{newCardStates[d.id]=groups[k].cards;});
+      touchedIds=made.map(d=>d.id);touchedId=touchedIds[0];
+      setDecks(newDecks);setCardStates(newCardStates);
+    } else if(target){
       touchedId=target.id;
       newCardStates={...cardStates,[target.id]:[...(cardStates[target.id]||[]),...cards]};
       setCardStates(newCardStates);
@@ -12949,8 +13128,8 @@ export default function App() {
     }
     showToast("Saving…","info");
     try {
-      await flushSaveNow(newDecks,newCardStates,[touchedId]);
-      showToast(target?`Added ${cards.length} grammar cards to "${target.title}"`:`Grammar deck "${title}" created — ${cards.length} concepts`,"success");
+      await flushSaveNow(newDecks,newCardStates,touchedIds||[touchedId]);
+      showToast(target?`Added ${cards.length} grammar cards to "${target.title}"`:groups?.length?`Created ${groups.length} grammar decks — ${cards.length} concepts`:`Grammar deck "${title}" created — ${cards.length} concepts`,"success");
       setGrammarTarget(null);
       setScreen("home");
     } catch(e) {
@@ -13214,8 +13393,9 @@ export default function App() {
       return {...c,weakForms};
     })}));
   };
-  const startStudy=(mode,restart=false)=>{
-    const dc=cardStates[activeDeck.id]||[];
+  const startStudy=(mode,restart=false,subsetIds=null)=>{
+    const subset=subsetIds?new Set(subsetIds):null;
+    const dc=(cardStates[activeDeck.id]||[]).filter(c=>!subset||subset.has(c.id));
     const now=Date.now();
     // "New" respects the same daily release throttle as Master Review's New
     // Cards Only/Smart Review — otherwise studying a deck directly would be a
@@ -13229,14 +13409,14 @@ export default function App() {
       :sortByDueDate(dc);
     if(!toStudy.length) return;
     studyStartRef.current=Date.now();
-    studyModeRef.current=mode;
+    studyModeRef.current=subset?mode+"_subset":mode; // subset sessions never resume a saved position
     sessionRes.current={known:0,weak:0};
     deckTouchStampedRef.current=false;
     deckTouchGoalRef.current=Math.min(DECK_TOUCH_THRESHOLD,toStudy.length);
     studyHistory.current=[]; // fresh undo stack on (re)start
     setSessionCards(toStudy);
-    const key=activeDeck.id+"_"+mode;
-    const resumeIdx=(!restart&&savedIdx.current[key])||0;
+    const key=activeDeck.id+"_"+(subset?mode+"_subset":mode);
+    const resumeIdx=(!subset&&!restart&&savedIdx.current[key])||0;
     setCurrentIdx(Math.min(resumeIdx,toStudy.length-1));
     go("study");
   };
@@ -13563,7 +13743,6 @@ export default function App() {
   const handleSearchSelect=(card,deck)=>{
     setShowSearch(false);
     setActiveDeck(deck);
-    if(card.wordType==="grammar"){ go("deck"); return; } // grammar cards have no form editor — open their deck instead
     setActiveCard(card);
     go("editCard");
   };
@@ -13585,13 +13764,15 @@ export default function App() {
     settings:<SettingsScreen settings={settings} setSettings={setSettings} onSetCaptureDeck={id=>setDecks(p=>p.map(d=>({...d,isCapture:!!id&&d.id===id})))} onBack={()=>go("home")} usage={usage} user={user} onSignOut={handleSignOut} onReplayOnboarding={()=>setShowOnboarding(true)} profile={profile} setProfile={setProfile} studyLog={studyLog} onUpdateTargets={(t)=>setStudyLog(sl=>({...sl,targets:t}))} decks={decks} cardStates={cardStates} setCardStates={setCardStates} trackUsage={trackUsage} onResetUsage={resetUsageCounters} onResumeBulkFill={bulkGenerateImmersionDefs} isBulkAllowlisted={IMMERSION_BULK_ALLOWLIST.includes(user?.email)}/>,
     createDeck:<CreateDeckScreen onBack={()=>go("home")} onCreate={createDeck}/>,
     addCards:activeDeck&&<AddCardsScreen deck={activeDeck} decks={decks} onBack={()=>go("deck")} onSave={saveCards} trackUsage={trackUsage} nativeLanguage={learnerLang} cardStates={cardStates}/>,
-    deck:activeDeck&&<DeckScreen deck={activeDeck} cards={cardStates[activeDeck.id]||[]} allDecks={decks} trackUsage={trackUsage} onMoveCards={(ids,to)=>moveCards(activeDeck.id,ids,to)} onUpdateCard={c=>updateCardAnywhere(activeDeck.id,c)} onSetCapture={setCaptureDeck} onAddManual={()=>{setManualFrom("deck");go("manualCard");}} onStartStudy={startStudy} onBack={()=>go("home")} onAddCards={()=>{if(activeDeck.deckType==="grammar"){setGrammarTarget(activeDeck);go("grammarImport");}else go("addCards");}} onImportMore={()=>{setVocabTarget(activeDeck);go("vocabImport");}} onEditCard={c=>{if(c.wordType==="grammar"){showToast("Grammar cards can't be edited yet — remove it and re-import that section.","info");return;}setActiveCard(c);go("editCard");}} onDeleteCard={deleteCard} onRenameDeck={renameDeck} onDeleteDeck={deleteDeck} onSetDeckUnit={setDeckUnit} onSetDeckLastStudied={setDeckLastStudied} onTogglePinnedNew={togglePinnedNew} onGraduateNow={graduateNow} poolThresholdDays={getPoolThresholdDays(settings)} newCardsRemainingToday={newCardsRemainingTodayCount} savedIdx={{all:savedIdx.current[activeDeck.id+"_all"]||0,new:savedIdx.current[activeDeck.id+"_new"]||0,weak:savedIdx.current[activeDeck.id+"_weak"]||0,known:savedIdx.current[activeDeck.id+"_known"]||0,due:savedIdx.current[activeDeck.id+"_due"]||0}}/>,
-    editCard:activeCard&&activeDeck&&(activeCard.wordType==="manual"
+    deck:activeDeck&&<DeckScreen deck={activeDeck} cards={cardStates[activeDeck.id]||[]} allDecks={decks} trackUsage={trackUsage} onMoveCards={(ids,to)=>moveCards(activeDeck.id,ids,to)} onUpdateCard={c=>updateCardAnywhere(activeDeck.id,c)} onSetCapture={setCaptureDeck} onAddManual={()=>{setManualFrom("deck");go("manualCard");}} onStartStudy={startStudy} onBack={()=>go("home")} onAddCards={()=>{if(activeDeck.deckType==="grammar"){setGrammarTarget(activeDeck);go("grammarImport");}else go("addCards");}} onImportMore={()=>{setVocabTarget(activeDeck);go("vocabImport");}} onEditCard={c=>{setActiveCard(c);go("editCard");}} onDeleteCard={deleteCard} onRenameDeck={renameDeck} onDeleteDeck={deleteDeck} onSetDeckUnit={setDeckUnit} onSetDeckLastStudied={setDeckLastStudied} onTogglePinnedNew={togglePinnedNew} onGraduateNow={graduateNow} poolThresholdDays={getPoolThresholdDays(settings)} newCardsRemainingToday={newCardsRemainingTodayCount} savedIdx={{all:savedIdx.current[activeDeck.id+"_all"]||0,new:savedIdx.current[activeDeck.id+"_new"]||0,weak:savedIdx.current[activeDeck.id+"_weak"]||0,known:savedIdx.current[activeDeck.id+"_known"]||0,due:savedIdx.current[activeDeck.id+"_due"]||0}}/>,
+    editCard:activeCard&&activeDeck&&(activeCard.wordType==="grammar"
+      ?<GrammarCardForm key={activeCard.id} card={activeCard} onBack={()=>go("deck")} onSave={c=>saveEditedCard(c)}/>
+      :activeCard.wordType==="manual"
       ?<ManualCardForm key={activeCard.id} initial={activeCard} decks={decks} onBack={()=>go("deck")} onSave={c=>saveEditedCard(c)}/>
       :<EditCardScreen key={activeCard.id+JSON.stringify(activeCard.forms)+activeCard.arabicBase} card={activeCard} onBack={()=>go("deck")} onSave={saveEditedCard} trackUsage={trackUsage} onRefactor={()=>setRefactorFromEdit(true)}/>),
     manualCard:<ManualCardForm key="new-manual" decks={decks} defaultDeck={manualFrom==="deck"&&activeDeck?activeDeck.id:defaultDeckId(decks)} onBack={()=>go(manualFrom==="deck"&&activeDeck?"deck":"home")} onSave={(card,did)=>{addToFlashcard(did,card);showToast("Card saved","success");if(manualFrom==="deck"&&activeDeck&&did!==activeDeck.id){const d=decks.find(x=>x.id===did);if(d)setActiveDeck(d);}go(manualFrom==="deck"?"deck":"home");}}/>,
     quickAdd:<QuickAddScreen onBack={()=>go("home")} decks={decks} cardStates={cardStates} onAddToFlashcard={addToFlashcard} trackUsage={trackUsage}/>,
-    study:activeDeck&&sessionCards.length>0&&<StudyScreen cards={sessionCards} currentIndex={currentIdx} onSwipe={handleSwipe} onBack={undoStudy} canUndo={studyHistory.current.length>0} onDeleteCard={deleteFromStudy} onRefactorSave={c=>updateCardAnywhere(activeDeck.id,c)} onEditCard={cardId=>{ const c=(cardStates[activeDeck.id]||[]).find(x=>x.id===cardId); if(!c) return; if(c.wordType==="grammar"){showToast("Grammar cards can't be edited yet.","info");return;} setActiveCard(c); go("editCard"); }} onExit={()=>go("deck")} trackUsage={trackUsage} decks={decks} cardStates={cardStates} onAddToFlashcard={addToFlashcard} onToggleWeakForm={(cardId,formKey)=>toggleWeakForm(activeDeck.id,cardId,formKey)} onSaveAid={(cardId,formKey,aid)=>saveCardAid(activeDeck.id,cardId,formKey,aid)} deckId={activeDeck.id} immersionMode={!!settings.immersionMode} grammarImmersionMode={!!settings.grammarImmersionMode} onSaveImmersionDef={(cardId,text)=>saveCardImmersionDef(activeDeck.id,cardId,text)}/>,
+    study:activeDeck&&sessionCards.length>0&&<StudyScreen cards={sessionCards} currentIndex={currentIdx} onSwipe={handleSwipe} onBack={undoStudy} canUndo={studyHistory.current.length>0} onDeleteCard={deleteFromStudy} onRefactorSave={c=>updateCardAnywhere(activeDeck.id,c)} onEditCard={cardId=>{ const c=(cardStates[activeDeck.id]||[]).find(x=>x.id===cardId); if(!c) return; setActiveCard(c); go("editCard"); }} onExit={()=>go("deck")} trackUsage={trackUsage} decks={decks} cardStates={cardStates} onAddToFlashcard={addToFlashcard} onToggleWeakForm={(cardId,formKey)=>toggleWeakForm(activeDeck.id,cardId,formKey)} onSaveAid={(cardId,formKey,aid)=>saveCardAid(activeDeck.id,cardId,formKey,aid)} deckId={activeDeck.id} immersionMode={!!settings.immersionMode} grammarImmersionMode={!!settings.grammarImmersionMode} onSaveImmersionDef={(cardId,text)=>saveCardImmersionDef(activeDeck.id,cardId,text)}/>,
     complete:<CompleteScreen known={sessionRes.current.known} weak={sessionRes.current.weak} onBack={()=>go("deck")}/>,
     reading:<ReadingScreen {...commonProps} onBack={()=>go("home")} onFinish={()=>{saveScreen("reading",null);saveSession(null);go("home");setSessionRating({module:"reading"});}} onAddToFlashcard={addToFlashcard} onLogStudy={logStudy}/>,
     listening:<ListeningScreen {...commonProps} onBack={()=>go("home")} onFinish={()=>{saveScreen("listening",null);saveSession(null);go("home");setSessionRating({module:"listening"});}} onAddToFlashcard={addToFlashcard} onLogStudy={logStudy}/>,

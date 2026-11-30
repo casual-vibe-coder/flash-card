@@ -7,12 +7,13 @@ import {renderToStaticMarkup} from 'react-dom/server';
 import {transformSync} from 'esbuild';
 import * as icons from 'lucide-react';
 import {cardFromLookup} from './word-lookup.js';
+import {SCIENCES,SCIENCE_LABEL,SCIENCE_AR,cleanTag} from './grammar-structure.js';
 const source=fs.readFileSync(new URL('./App.jsx',import.meta.url),'utf8');
 const start=source.indexOf('let _deckApi='),end=source.indexOf('function WordPopup(',start);
-const compiled=transformSync(source.slice(start,end)+'\nglobalThis.api={DeckPicker,ManualCardForm,ManualFace,buildManualCard,refactorMerge,defaultDeckId,_deckApi};',{loader:'jsx',jsxFactory:'React.createElement'}).code;
-const ctx={React,...icons,useState:React.useState,useEffect:()=>{},FORM_LABELS:{past:'Past'},lookupWord:async()=>({}),cardFromLookup,RefreshCw:icons.RefreshCw};
+const compiled=transformSync(source.slice(start,end)+'\nglobalThis.api={GrammarCardForm,DeckPicker,ManualCardForm,ManualFace,buildManualCard,refactorMerge,defaultDeckId,_deckApi};',{loader:'jsx',jsxFactory:'React.createElement'}).code;
+const ctx={React,SCIENCES,SCIENCE_LABEL,SCIENCE_AR,cleanTag,...icons,useState:React.useState,useEffect:()=>{},FORM_LABELS:{past:'Past'},lookupWord:async()=>({}),cardFromLookup,RefreshCw:icons.RefreshCw};
 vm.createContext(ctx);vm.runInContext(compiled,ctx);
-const {DeckPicker,ManualCardForm,ManualFace,buildManualCard,refactorMerge,defaultDeckId}=ctx.api;
+const {GrammarCardForm,DeckPicker,ManualCardForm,ManualFace,buildManualCard,refactorMerge,defaultDeckId}=ctx.api;
 const html=n=>renderToStaticMarkup(n);
 
 test('capture deck is the default; falls back to first vocab deck; grammar decks never default',()=>{
@@ -53,4 +54,11 @@ test('re-factor keeps sentence, notes, review state and aids; clears needsLookup
  assert.equal(m.arabicBase,'كِتَاب');assert.equal(m.forms.plural,'كُتُب');assert.equal(m.forms.synonym,'مصحف');
  assert.equal(m.notes,'my note');assert.equal(m.source.text,'قرأت الكُتُب');assert.equal(m.srsReps,4);assert.equal(m.status,'known');assert.deepEqual(m.aidByForm,card.aidByForm);
  assert.equal(m.needsLookup,undefined);assert.equal(m.id,'c9');
+});
+
+test('grammar card editor shows science, lesson, section, explanation and examples for fixing tags',()=>{
+ const card={id:'g1',wordType:'grammar',english:'Simile types',arabicBase:'أَنْوَاعُ التَّشْبِيهِ',grammarScience:'balagha',lesson:'Level 9 · Lesson 7',section:'التشبيه',grammar:{explanation:'Five kinds of tashbih.',examples:[{ar:'زَيْدٌ كَالأَسَدِ',en:'mursal mujmal'}]}};
+ const out=html(React.createElement(GrammarCardForm,{card,onSave(){},onBack(){}}));
+ assert(out.includes('Level 9 · Lesson 7'));assert(out.includes('التشبيه'));assert(out.includes('Five kinds of tashbih.'));assert(out.includes('زَيْدٌ كَالأَسَدِ'));
+ assert(out.includes('Balagha')&&out.includes('Nahw')&&out.includes('Sarf'));
 });
