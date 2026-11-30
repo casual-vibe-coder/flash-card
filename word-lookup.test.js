@@ -70,3 +70,12 @@ test('add-time duplicate check ignores tashkeel and skips manual/grammar cards',
  const hit=findExistingWord(decks,states,'كتاب');assert.equal(hit.card.id,'1');assert.equal(hit.deckTitle,'Madinah');
  assert.equal(findExistingWord(decks,states,'قلم'),null);
 });
+
+test('verbs get every conjugation field; nouns one plural; particles no forms',()=>{
+ const v=cardFromLookup(parseLookup(JSON.stringify({baseForm:'كَتَبَ',meaning:'to write',partOfSpeech:'verb',past:'كَتَبَ',present:'يَكْتُبُ',future:'سَيَكْتُبُ',imperative:'اُكْتُبْ',masdar:'كِتَابَة',activePart:'كَاتِب',passivePart:'مَكْتُوب'}),'x',JSON.parse),{});
+ for(const k of ['past','present','future','imperative','masdar','activePart','passivePart'])assert(v.forms[k],k);
+ const n=cardFromLookup(parseLookup(JSON.stringify({baseForm:'كِتَاب',meaning:'book',partOfSpeech:'noun',plural:'كُتُب، كُتْب'}),'x',JSON.parse),{});
+ assert.equal(n.forms.plural,'كُتُب');
+ const p=cardFromLookup(parseLookup(JSON.stringify({baseForm:'فِي',meaning:'in',partOfSpeech:'particle',plural:'x'}),'x',JSON.parse),{});
+ assert.equal(JSON.stringify(p.forms),'{}');assert.equal(p.wordType,'other');
+});
