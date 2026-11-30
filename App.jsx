@@ -1,6 +1,7 @@
 import { lookupPrompt, parseLookup, cardFromLookup, draftCard } from "./word-lookup.js";
 import DuplicateFinder from "./DuplicateFinder.jsx";
 import {findExistingWord,normalizeDuplicateText} from "./card-duplicates.js";
+import {vocabLooksTruncated,splitVocabBatch,presplitListBatches} from "./vocab-import-batching.js";
 import { arabicSearchQuery } from "./watch-search.js";
 import { WATCH_RESOURCES } from "./watch-resources.js";
 import useWatchProgress from "./useWatchProgress.js";
@@ -1687,7 +1688,7 @@ function QuickAddScreen({onBack,decks,cardStates,onAddToFlashcard,trackUsage}) {
 // the surface form + original sentence, shows before/after, and only applies
 // on confirm. Context, notes, review state and aids are never overwritten.
 // ─────────────────────────────────────────────────────────────
-const REFACTOR_FORM_KEYS=["past","present","imperative","singular","plural","masculine","feminine","harf"];
+const REFACTOR_FORM_KEYS=["past","present","future","imperative","masdar","activePart","passivePart","singular","plural","masculine","feminine","harf"];
 function refactorMerge(card,next){
   const merged={...card,wordType:next.wordType,arabicBase:next.arabicBase||card.arabicBase,forms:{...(card.forms||{}),...next.forms}};
   if(!card.english&&next.english) merged.english=next.english;
@@ -1863,8 +1864,8 @@ function WordPopup({word,context="",decks=[],cardStates={},onClose,onAddToFlashc
     finish(draftCard({surface:word,context,sourceType:srcType,sourceName}));
   };
   const startManual=()=>{ setDraft({...draftCard({surface:word,context,sourceType:srcType,sourceName}),needsLookup:undefined}); setManual(true); };
-  const verbForms=["past","present","imperative"];
-  const nounForms=draft?.wordType==="adjective"?["masculine","plural"]:["singular","plural"];
+  const verbForms=["past","present","future","imperative","masdar","activePart","passivePart"];
+  const nounForms=draft?.wordType==="adjective"?["masculine","plural"]:draft?.wordType==="other"?[]:["singular","plural"];
   const formKeys=draft?.wordType==="verb"?verbForms:nounForms;
   const lowConf=!!data&&(data.confidence==="low"||!data.baseForm);
   const previewable=!!draft&&(data||manual);
@@ -1905,7 +1906,7 @@ function WordPopup({word,context="",decks=[],cardStates={},onClose,onAddToFlashc
                 {data.rootMeaning&&<div style={{fontSize:13,color:"var(--text2)"}}>{data.rootMeaning}</div>}
               </div>
             )}
-            {fld("Base form",draft.arabicBase,v=>setDraft(d=>({...d,arabicBase:v,forms:{...(d.forms||{}),...(d.wordType==="verb"?{}:{[d.wordType==="adjective"?"masculine":"singular"]:v})}})))}
+            {fld("Base form",draft.arabicBase,v=>setDraft(d=>({...d,arabicBase:v,forms:{...(d.forms||{}),...(d.wordType==="verb"||d.wordType==="other"?{}:{[d.wordType==="adjective"?"masculine":"singular"]:v})}})))}
             <div style={{display:"flex",gap:8}}>
               <div style={{flex:1}}><div style={{fontSize:10,fontWeight:700,color:"var(--text3)",letterSpacing:".1em",textTransform:"uppercase",marginBottom:3}}>Type</div>
                 <select className="input" value={draft.wordType} onChange={e=>setField("wordType",e.target.value)} style={{padding:"7px 10px"}}>
@@ -1917,7 +1918,7 @@ function WordPopup({word,context="",decks=[],cardStates={},onClose,onAddToFlashc
             <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
               {formKeys.map(k=>fld(FORM_LABELS[k]||k,draft.forms?.[k],v=>setForm(k,v)))}
             </div>
-            {fld(`Preposition${draft.prepositionUncertain?" (uncertain)":""}`,draft.forms?.harf,v=>{ setForm("harf",v); setDraft(d=>({...d,prepositionUncertain:false})); },true,"leave blank if none")}
+            {draft.wordType!=="other"&&fld(`Preposition${draft.prepositionUncertain?" (uncertain)":""}`,draft.forms?.harf,v=>{ setForm("harf",v); setDraft(d=>({...d,prepositionUncertain:false})); },true,"leave blank if none")}
             {draft.prepositionUncertain&&<div style={{fontSize:11.5,color:"var(--weak)",marginTop:-6}}>The lookup wasn't sure about this preposition — verify or clear it.</div>}
             {context&&<div><div style={{fontSize:10,fontWeight:700,color:"var(--text3)",letterSpacing:".1em",textTransform:"uppercase",marginBottom:3}}>Original sentence{sourceName?` · ${sourceName}`:""}</div>
               <div className="ar" style={{fontSize:16,lineHeight:1.9,color:"var(--text2)",background:"var(--surface2)",borderRadius:"var(--rxs)",padding:"8px 11px"}}>{context}</div></div>}
@@ -11677,13 +11678,24 @@ async function generateConceptsForBatch(b,trackUsage,nativeLanguage){
   if(!Array.isArray(arr)) throw new Error("Response was not a list");
   return arr;
 }
-async function generateVocabForBatch(b,trackUsage,nativeLanguage){
+async function generateVocabForBatch(b,trackUsage,nativeLanguage,depth=0){
   const prompt=vocabPrompt(nativeLanguage);
   const raw=b.type==="text"
     ?await callClaudeWithTashkeel(`${prompt}\n\nTHE LEARNER'S PAGE:\n\n${b.text}`,4500,"vocab",trackUsage)
     :await callClaudeVision([{type:"text",text:prompt+"\n\nThe learner's page is in the attached image(s)."},...b.images.map(u=>({type:"image_url",image_url:{url:u}}))],4500,"vocab",trackUsage);
   const arr=extractJSON(raw);
   if(!Array.isArray(arr)) throw new Error("Response was not a list");
+  // The reply hit the token cap and extractJSON silently dropped the cut-off tail. Re-ask in
+  // smaller pieces so no word is lost; if it can't be split further, flag it for the warnings.
+  if(vocabLooksTruncated(raw)){
+    const halves=depth<5?splitVocabBatch(b):null;
+    if(halves){
+      const out=[];
+      for(const h of halves) out.push(...await generateVocabForBatch(h,trackUsage,nativeLanguage,depth+1));
+      return out;
+    }
+    arr.truncated=true;
+  }
   return arr;
 }
 
@@ -12030,6 +12042,7 @@ function VocabImportScreen({onBack,trackUsage,onSave,targetDeck,nativeLanguage,c
         batches.push({type:"images",images:chunk.map(p=>p.dataUrl),pages:chunk.map(p=>({source:p.source,page:p.page}))});
       }
       if(batches.length===0&&warns.length===0) throw new Error("Nothing readable found in the input.");
+      batches.splice(0,batches.length,...presplitListBatches(batches));
 
       // 3) Generate per batch, accumulate + dedupe by base word
       const seen=new Map();
@@ -12039,6 +12052,7 @@ function VocabImportScreen({onBack,trackUsage,onSave,targetDeck,nativeLanguage,c
         setProgress(`Analyzing ${b.type==="images"?"screenshot":"notes"} batch ${i+1}/${batches.length} (${labelForBatch(b)}) — ${seen.size} words so far…`);
         try{
           const arr=await generateVocabForBatch(b,trackUsage,nativeLanguage);
+          if(arr.truncated) warns.push({id:Math.random().toString(36).slice(2),message:`${labelForBatch(b)}: the AI's answer was cut off, so some words may be missing. Retry, or import fewer pages at a time.`,batch:b});
           for(const rawC of arr){
             const c=normalizeCard(rawC);
             if(!c.english||!c.arabicBase) continue;
