@@ -7,11 +7,11 @@ import {renderToStaticMarkup} from 'react-dom/server';
 import {transformSync} from 'esbuild';
 import * as icons from 'lucide-react';
 import {cardFromLookup} from './word-lookup.js';
-import {SCIENCES,SCIENCE_LABEL,SCIENCE_AR,cleanTag} from './grammar-structure.js';
+import {SCIENCES,SCIENCE_LABEL,SCIENCE_AR,cleanTag,normalizeTables,tablesToText,textToTables} from './grammar-structure.js';
 const source=fs.readFileSync(new URL('./App.jsx',import.meta.url),'utf8');
 const start=source.indexOf('let _deckApi='),end=source.indexOf('function WordPopup(',start);
 const compiled=transformSync(source.slice(start,end)+'\nglobalThis.api={GrammarCardForm,DeckPicker,ManualCardForm,ManualFace,buildManualCard,refactorMerge,defaultDeckId,_deckApi};',{loader:'jsx',jsxFactory:'React.createElement'}).code;
-const ctx={React,SCIENCES,SCIENCE_LABEL,SCIENCE_AR,cleanTag,...icons,useState:React.useState,useEffect:()=>{},FORM_LABELS:{past:'Past'},lookupWord:async()=>({}),cardFromLookup,RefreshCw:icons.RefreshCw};
+const ctx={React,SCIENCES,SCIENCE_LABEL,SCIENCE_AR,cleanTag,normalizeTables,tablesToText,textToTables,...icons,useState:React.useState,useEffect:()=>{},FORM_LABELS:{past:'Past'},lookupWord:async()=>({}),cardFromLookup,RefreshCw:icons.RefreshCw};
 vm.createContext(ctx);vm.runInContext(compiled,ctx);
 const {GrammarCardForm,DeckPicker,ManualCardForm,ManualFace,buildManualCard,refactorMerge,defaultDeckId}=ctx.api;
 const html=n=>renderToStaticMarkup(n);
@@ -61,4 +61,10 @@ test('grammar card editor shows science, lesson, section, explanation and exampl
  const out=html(React.createElement(GrammarCardForm,{card,onSave(){},onBack(){}}));
  assert(out.includes('Level 9 · Lesson 7'));assert(out.includes('التشبيه'));assert(out.includes('Five kinds of tashbih.'));assert(out.includes('زَيْدٌ كَالأَسَدِ'));
  assert(out.includes('Balagha')&&out.includes('Nahw')&&out.includes('Sarf'));
+});
+
+test('grammar card editor shows existing tables in the editable text box',()=>{
+ const card={id:'g2',wordType:'grammar',english:'Past tense',arabicBase:'الماضي',grammarScience:'sarf',lesson:'FCA L3',section:'',grammar:{explanation:'x',examples:[],tables:[{title:'Past of فَعَلَ',headers:['Person','Form'],rows:[['He','فَعَلَ']]}]}};
+ const out=html(React.createElement(GrammarCardForm,{card,onSave(){},onBack(){}}));
+ assert(out.includes('Past of'));assert(out.includes('Person | Form'));assert(out.includes('He | '));
 });

@@ -3,6 +3,7 @@ import DuplicateFinder from "./DuplicateFinder.jsx";
 import {findExistingWord,normalizeDuplicateText} from "./card-duplicates.js";
 import {vocabLooksTruncated,splitVocabBatch,presplitListBatches} from "./vocab-import-batching.js";
 import {parseScriptureText,SCRIPTURE_TEMPLATE} from "./scripture-import.js";
+import {normalizeTables,tablesToText,textToTables} from "./grammar-structure.js";
 import {SCIENCES,SCIENCE_LABEL,SCIENCE_AR,normalizeScience,detectStructure,carryStructure,structureHint,applyDefaults,groupByScience,cleanTag} from "./grammar-structure.js";
 import { arabicSearchQuery } from "./watch-search.js";
 import { WATCH_RESOURCES } from "./watch-resources.js";
@@ -1632,6 +1633,27 @@ function DeckPicker({decks=[],value,onChange,label="Deck",allowCreate=true,exclu
   );
 }
 
+// Small readable table for grammar/sarf cards (conjugation tables, pattern charts).
+function GrammarTables({tables,fontSize=17}) {
+  const ts=normalizeTables(tables);
+  if(!ts.length) return null;
+  return (
+    <div style={{display:"flex",flexDirection:"column",gap:12}}>
+      {ts.map((t,k)=>(
+        <div key={k}>
+          <div style={{fontSize:10,fontWeight:700,color:"var(--harf)",letterSpacing:".1em",textTransform:"uppercase",marginBottom:6}}>✦ {t.title||"Table"}</div>
+          <div style={{overflowX:"auto",border:"1px solid var(--border)",borderRadius:"var(--rxs)"}}>
+            <table style={{borderCollapse:"collapse",width:"100%",fontSize:13}}>
+              {t.headers.length>0&&<thead><tr>{t.headers.map((h,i)=><th key={i} style={{padding:"6px 9px",background:"var(--surface2)",color:"var(--text2)",fontWeight:700,fontSize:12,textAlign:"center",borderBottom:"1px solid var(--border)",whiteSpace:"nowrap"}}>{h}</th>)}</tr></thead>}
+              <tbody>{t.rows.map((r,i)=><tr key={i}>{r.map((c,j)=><td key={j} className={/[\u0600-\u06FF]/.test(c)?"ar":""} style={{padding:"6px 9px",textAlign:"center",borderTop:i?"1px solid var(--border)":"none",fontSize:/[\u0600-\u06FF]/.test(c)?fontSize:13,color:"var(--text)"}}>{c}</td>)}</tr>)}</tbody>
+            </table>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 // Front/back faces for Hadith / verse cards in review (shown exactly as typed).
 function ManualFace({card,side}) {
   const txt=side==="front"?(card.front??card.arabicBase):(card.back??card.english);
@@ -1779,12 +1801,13 @@ function GrammarCardForm({card,onSave,onBack}) {
   const [section,setSection]=useState(card.section||"");
   const [explanation,setExplanation]=useState(card.grammar?.explanation||"");
   const [examples,setExamples]=useState((card.grammar?.examples||[]).map(e=>({ar:e.ar||"",en:e.en||""})));
+  const [tablesText,setTablesText]=useState(tablesToText(card.grammar?.tables));
   const ok=title.trim()&&explanation.trim();
   const setEx=(i,k,v)=>setExamples(p=>p.map((e,j)=>j===i?{...e,[k]:v}:e));
   const save=()=>{
     if(!ok) return;
     onSave({...card,english:title.trim(),arabicBase:term.trim(),grammarScience:science,lesson:cleanTag(lesson),section:cleanTag(section),
-      grammar:{...(card.grammar||{}),explanation:explanation.trim(),examples:examples.filter(e=>e.ar.trim()).map(e=>({ar:e.ar.trim(),en:e.en.trim()}))}});
+      grammar:{...(card.grammar||{}),explanation:explanation.trim(),examples:examples.filter(e=>e.ar.trim()).map(e=>({ar:e.ar.trim(),en:e.en.trim()})),tables:textToTables(tablesText)}});
   };
   return (
     <div className="screen" style={{padding:"18px 18px 24px",display:"flex",flexDirection:"column",gap:14,overflowY:"auto"}}>
@@ -1816,6 +1839,11 @@ function GrammarCardForm({card,onSave,onBack}) {
           ))}
           <button className="chip" onClick={()=>setExamples(p=>[...p,{ar:"",en:""}])} style={{alignSelf:"flex-start",padding:"5px 12px",fontSize:12}}>＋ Add example</button>
         </div>
+      </div>
+      <div>
+        <label className="lbl">Tables (optional)</label>
+        <textarea className="input" rows={6} value={tablesText} onChange={e=>setTablesText(e.target.value)} placeholder={"# Table title\nHeader | Header\ncell | cell\n\n(blank line between tables)"} style={{fontSize:13,fontFamily:"monospace",resize:"vertical",direction:"ltr"}}/>
+        <div style={{fontSize:11,color:"var(--text3)",marginTop:4}}>One row per line, cells separated by <b>|</b>. The first row is the header.</div>
       </div>
       <button className="btn btn-primary" onClick={save} disabled={!ok} style={{padding:"13px",borderRadius:"var(--rs)",fontSize:14}}><Check size={15}/> Save changes</button>
     </div>
@@ -5267,6 +5295,7 @@ Return ONLY valid JSON: {"sentence":"...","translation":"...","imagePrompt":"...
                 <div style={{fontSize:11,color:"var(--text3)"}}>💡 Tap any Arabic word to look it up</div>
               </div>
             )}
+            <GrammarTables tables={grammar.tables}/>
             {/* Mnemonic image — reuses the exact same aidByForm/Storage cache
                 as vocab cards, keyed under a fixed pseudo-form "_diagram"
                 since grammar cards have no real forms. Same infra, same cost,
@@ -10506,6 +10535,7 @@ Return ONLY valid JSON: {"sentence":"...","translation":"...","imagePrompt":"...
                   ))}
                 </div>
               )}
+              <GrammarTables tables={grammar.tables} fontSize={16}/>
               {/* Mnemonic image — same aidByForm/Storage cache as vocab, keyed
                   under a fixed pseudo-form "_diagram" (grammar cards have no
                   real forms). Same infra/quality bar as vocab's images. */}
@@ -11745,6 +11775,7 @@ Extract every DISTINCT grammar concept/rule the notes cover. For each concept re
 - "grammarScience": which of the THREE sciences the concept belongs to — "nahw" (نحو, syntax: sentence structure, case endings/إعراب, agreement, particles governing case, word order), "sarf" (صرف, morphology: word patterns/أوزان, verb conjugation, derivation, root-and-pattern formation) or "balagha" (بلاغة, rhetoric: علم البيان — simile تشبيه, metaphor استعارة, metonymy كناية, figurative language مجاز; علم المعاني — statement/performative خبر وإنشاء, purposes of speech, restriction قصر, brevity/prolixity إيجاز وإطناب, fronting/omission; علم البديع — antithesis طباق, parallelism مقابلة, paronomasia جناس, rhymed prose سجع, and eloquence فصاحة). The notes are often organized by science, so use headings like "النحو / الصرف / البلاغة" when present. Use "other" only if the concept truly fits none.
 - "lesson": the lesson/unit this concept is taught in, copied from the notes' heading (e.g. "الدرس السابع", "Lesson 7", "Unit 3 · Lesson 2") — "" if the notes give none and no lesson context is supplied below
 - "section": the chapter/sub-heading inside that lesson (e.g. "أنواع التشبيه") — "" if none
+- "tables": when the notes contain a TABLE or chart that belongs to this concept (a conjugation table, a pattern table, a list of forms in columns — often written as rows of cells separated by | or aligned in columns), return it as [{"title":"...","headers":["col","col"],"rows":[["cell","cell"]]}] with the cell text copied exactly and fully voweled. Attach a table to the ONE concept it illustrates; never turn a table into separate cards. [] if there is none.
 - "explanation": a clear, learner-friendly explanation in ${lang} (2–5 sentences). Any Arabic inside it MUST be fully voweled.
 - "examples": 2–4 example sentences as {"ar":"...","en":"..."} (the "en" field's translation should also be in ${lang}) — prefer examples taken from the notes themselves (complete/fix them if truncated). Every Arabic word MUST carry full tashkeel — no bare letters.
 
@@ -11757,7 +11788,7 @@ Rules:
 - ONE card per distinct concept (per the science-specific granularity above) — merge duplicates and repeats.
 - Only concepts actually present in the notes — do NOT invent unrelated material.
 - Modern Standard Arabic, Bayna-Yadayk register.
-Return ONLY valid JSON: [{"title":"...","arabicTerm":"...","grammarScience":"nahw|sarf|balagha|other","lesson":"...","section":"...","explanation":"...","examples":[{"ar":"...","en":"..."}]}]${hint?`\n\nSTRUCTURE CONTEXT (from the learner / earlier pages): ${hint}`:""}`;
+Return ONLY valid JSON: [{"title":"...","arabicTerm":"...","grammarScience":"nahw|sarf|balagha|other","lesson":"...","section":"...","explanation":"...","examples":[{"ar":"...","en":"..."}],"tables":[{"title":"...","headers":["..."],"rows":[["..."]]}]}]${hint?`\n\nSTRUCTURE CONTEXT (from the learner / earlier pages): ${hint}`:""}`;
 };
 
 // ─────────────────────────────────────────────────────────────
@@ -11955,6 +11986,7 @@ function GrammarImportScreen({onBack,trackUsage,onSave,targetDeck,nativeLanguage
     section:c?.section,
     explanation:String(c?.explanation||"").trim(),
     examples:Array.isArray(c?.examples)?c.examples.filter(e=>e&&e.ar).map(e=>({ar:String(e.ar).trim(),en:String(e.en||"").trim()})).slice(0,4):[],
+    tables:normalizeTables(c?.tables),
   },{science:defSci,lesson:defLesson});
 
   const run=async()=>{
@@ -12068,7 +12100,7 @@ function GrammarImportScreen({onBack,trackUsage,onSave,targetDeck,nativeLanguage
     const cards=concepts.map((c,i)=>({
       id:`c${ts}-${i}`, wordType:"grammar", english:c.title, arabicBase:c.arabicTerm||"",
       grammarScience:c.grammarScience||"other", lesson:cleanTag(c.lesson), section:cleanTag(c.section),
-      forms:{}, grammar:{explanation:c.explanation,examples:c.examples}, status:"new",
+      forms:{}, grammar:{explanation:c.explanation,examples:c.examples,...(c.tables?.length?{tables:c.tables}:{})}, status:"new",
     }));
     const base=deckTitle.trim()||"Grammar";
     if(!targetDeck&&splitDecks){
@@ -12227,6 +12259,7 @@ function GrammarImportScreen({onBack,trackUsage,onSave,targetDeck,nativeLanguage
                 <div style={{display:"flex",gap:7,marginTop:7,alignItems:"center"}}>
                   <input value={c.lesson||""} onChange={e=>setConcepts(p=>p.map((x,j)=>j===i?{...x,lesson:e.target.value}:x))} placeholder="lesson tag"
                     style={{flex:1,minWidth:0,fontSize:11.5,padding:"3px 8px",border:"1px solid var(--border)",borderRadius:100,background:"var(--surface2)",color:"var(--text2)"}}/>
+                  {c.tables?.length>0&&<span style={{fontSize:10.5,fontWeight:700,color:"var(--harf)",background:"var(--harf-bg)",borderRadius:100,padding:"1px 8px",whiteSpace:"nowrap"}}>{c.tables.length} table{c.tables.length>1?"s":""}</span>}
                   {c.section&&<span style={{fontSize:11,color:"var(--text3)",whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis",maxWidth:"45%"}}>{c.section}</span>}
                 </div>
                 {expanded===i&&(
@@ -12238,6 +12271,7 @@ function GrammarImportScreen({onBack,trackUsage,onSave,targetDeck,nativeLanguage
                         <div style={{fontSize:11.5,color:"var(--text3)",fontStyle:"italic"}}>{ex.en}</div>
                       </div>
                     ))}
+                    <GrammarTables tables={c.tables} fontSize={15}/>
                   </div>
                 )}
               </div>

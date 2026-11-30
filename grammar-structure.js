@@ -65,3 +65,43 @@ export function groupByScience(cards) {
   for (const c of cards) (g[c.grammarScience in SCIENCE_LABEL ? c.grammarScience : 'other'] ||= []).push(c);
   return g;
 }
+
+// ── Tables (sarf conjugation / pattern tables etc.) ──────────────────────────────────────────────
+// A card may carry up to 4 small tables: {title, headers:[...], rows:[[...],...]}. Cell text is kept as-is.
+const cell = v => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
+export function normalizeTables(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const t of raw) {
+    if (!t || typeof t !== 'object') continue;
+    const headers = Array.isArray(t.headers) ? t.headers.map(cell).slice(0, 8) : [];
+    const rows = (Array.isArray(t.rows) ? t.rows : []).filter(Array.isArray).map(r => r.map(cell).slice(0, 8)).filter(r => r.some(Boolean)).slice(0, 30);
+    if (!rows.length) continue;
+    out.push({ title: cell(t.title), headers, rows });
+    if (out.length >= 4) break;
+  }
+  return out;
+}
+// Plain-text form used by the card editor and the import files:
+//   # Title            (optional line)
+//   Header | Header
+//   cell | cell        (rows)
+//   <blank line between tables>
+export function tablesToText(tables) {
+  return normalizeTables(tables).map(t => [t.title ? `# ${t.title}` : null, t.headers.length ? t.headers.join(' | ') : null, ...t.rows.map(r => r.join(' | '))].filter(x => x !== null).join('\n')).join('\n\n');
+}
+export function textToTables(text) {
+  const blocks = String(text || '').replace(/\r\n?/g, '\n').split(/\n\s*\n/).map(b => b.trim()).filter(Boolean);
+  const out = [];
+  for (const b of blocks) {
+    const lines = b.split('\n').map(l => l.trim()).filter(Boolean);
+    let title = '';
+    if (lines[0]?.startsWith('#')) title = lines.shift().replace(/^#+\s*/, '');
+    const cells = lines.map(l => l.split('|').map(cell));
+    if (!cells.length) continue;
+    // first row is the header row when there are at least 2 rows
+    const headers = cells.length > 1 ? cells[0] : [];
+    out.push({ title, headers, rows: cells.length > 1 ? cells.slice(1) : cells });
+  }
+  return normalizeTables(out);
+}

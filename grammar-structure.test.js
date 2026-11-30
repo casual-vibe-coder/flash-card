@@ -25,3 +25,14 @@ test('hint and defaults: explicit science forces; lesson falls back; tags are cl
  const g=groupByScience([{grammarScience:'nahw'},{grammarScience:'balagha'},{grammarScience:'nahw'},{grammarScience:'weird'}]);
  assert.equal(g.nahw.length,2);assert.equal(g.balagha.length,1);assert.equal(g.other.length,1);
 });
+import {normalizeTables,tablesToText,textToTables} from './grammar-structure.js';
+test('tables survive a text round trip and are sanitised',()=>{
+ const t=[{title:'Past tense of فَعَلَ',headers:['Person','Singular'],rows:[['He','فَعَلَ'],['She','فَعَلَتْ']]}];
+ const txt=tablesToText(t);
+ assert.equal(txt,'# Past tense of فَعَلَ\nPerson | Singular\nHe | فَعَلَ\nShe | فَعَلَتْ');
+ assert.equal(JSON.stringify(textToTables(txt)),JSON.stringify(t));
+ assert.equal(textToTables('A | B\n1 | 2\n\nX | Y\n3 | 4').length,2);
+ assert.equal(normalizeTables([{rows:[]},null,{rows:[['a']]}]).length,1);
+ assert.equal(normalizeTables('nope').length,0);
+ assert.equal(normalizeTables([{rows:[['x'.repeat(500)]]}])[0].rows[0][0].length,120);
+});
