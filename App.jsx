@@ -3,7 +3,7 @@ import DuplicateFinder from "./DuplicateFinder.jsx";
 import {findExistingWord,normalizeDuplicateText} from "./card-duplicates.js";
 import {vocabLooksTruncated,splitVocabBatch,presplitListBatches} from "./vocab-import-batching.js";
 import {parseScriptureText,SCRIPTURE_TEMPLATE} from "./scripture-import.js";
-import {normalizeTables,tablesToText,textToTables} from "./grammar-structure.js";
+import {normalizeTables,tablesToText,textToTables,tablesForStorage} from "./grammar-structure.js";
 import {SCIENCES,SCIENCE_LABEL,SCIENCE_AR,normalizeScience,detectStructure,carryStructure,structureHint,applyDefaults,groupByScience,cleanTag} from "./grammar-structure.js";
 import { arabicSearchQuery } from "./watch-search.js";
 import { WATCH_RESOURCES } from "./watch-resources.js";
@@ -1807,7 +1807,7 @@ function GrammarCardForm({card,onSave,onBack}) {
   const save=()=>{
     if(!ok) return;
     onSave({...card,english:title.trim(),arabicBase:term.trim(),grammarScience:science,lesson:cleanTag(lesson),section:cleanTag(section),
-      grammar:{...(card.grammar||{}),explanation:explanation.trim(),examples:examples.filter(e=>e.ar.trim()).map(e=>({ar:e.ar.trim(),en:e.en.trim()})),tables:textToTables(tablesText)}});
+      grammar:{...(card.grammar||{}),explanation:explanation.trim(),examples:examples.filter(e=>e.ar.trim()).map(e=>({ar:e.ar.trim(),en:e.en.trim()})),tables:tablesForStorage(textToTables(tablesText))}});
   };
   return (
     <div className="screen" style={{padding:"18px 18px 24px",display:"flex",flexDirection:"column",gap:14,overflowY:"auto"}}>
@@ -12100,7 +12100,7 @@ function GrammarImportScreen({onBack,trackUsage,onSave,targetDeck,nativeLanguage
     const cards=concepts.map((c,i)=>({
       id:`c${ts}-${i}`, wordType:"grammar", english:c.title, arabicBase:c.arabicTerm||"",
       grammarScience:c.grammarScience||"other", lesson:cleanTag(c.lesson), section:cleanTag(c.section),
-      forms:{}, grammar:{explanation:c.explanation,examples:c.examples,...(c.tables?.length?{tables:c.tables}:{})}, status:"new",
+      forms:{}, grammar:{explanation:c.explanation,examples:c.examples,...(c.tables?.length?{tables:tablesForStorage(c.tables)}:{})}, status:"new",
     }));
     const base=deckTitle.trim()||"Grammar";
     if(!targetDeck&&splitDecks){
@@ -13282,7 +13282,7 @@ export default function App() {
       setScreen("home");
     } catch(e) {
       console.error("Save error:",e);
-      showToast("Couldn't save to the cloud — check your connection and try again before closing this tab.","error");
+      showToast(`Couldn't save to the cloud (${e?.code||e?.message||"unknown error"}) — check your connection and try again before closing this tab.`,"error");
     }
   };
 

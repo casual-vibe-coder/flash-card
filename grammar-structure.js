@@ -66,6 +66,11 @@ export function groupByScience(cards) {
   return g;
 }
 
+// Firestore rejects arrays nested directly in arrays, so tables are STORED with each row as {cells:[...]}
+// and normalizeTables turns them back into plain arrays for the UI.
+export function tablesForStorage(raw) {
+  return normalizeTables(raw).map(t => ({ ...t, rows: t.rows.map(cells => ({ cells })) }));
+}
 // ── Tables (sarf conjugation / pattern tables etc.) ──────────────────────────────────────────────
 // A card may carry up to 4 small tables: {title, headers:[...], rows:[[...],...]}. Cell text is kept as-is.
 const cell = v => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
@@ -75,7 +80,7 @@ export function normalizeTables(raw) {
   for (const t of raw) {
     if (!t || typeof t !== 'object') continue;
     const headers = Array.isArray(t.headers) ? t.headers.map(cell).slice(0, 8) : [];
-    const rows = (Array.isArray(t.rows) ? t.rows : []).filter(Array.isArray).map(r => r.map(cell).slice(0, 8)).filter(r => r.some(Boolean)).slice(0, 30);
+    const rows = (Array.isArray(t.rows) ? t.rows : []).map(r => (r && !Array.isArray(r) && Array.isArray(r.cells)) ? r.cells : r).filter(Array.isArray).map(r => r.map(cell).slice(0, 8)).filter(r => r.some(Boolean)).slice(0, 30);
     if (!rows.length) continue;
     out.push({ title: cell(t.title), headers, rows });
     if (out.length >= 4) break;

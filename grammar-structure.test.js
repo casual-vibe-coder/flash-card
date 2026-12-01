@@ -36,3 +36,11 @@ test('tables survive a text round trip and are sanitised',()=>{
  assert.equal(normalizeTables('nope').length,0);
  assert.equal(normalizeTables([{rows:[['x'.repeat(500)]]}])[0].rows[0][0].length,120);
 });
+
+import {tablesForStorage} from './grammar-structure.js';
+{
+  const st=tablesForStorage([{title:'t',headers:['a','b'],rows:[['1','2'],['3','4']]}]);
+  assert.ok(st[0].rows.every(r=>!Array.isArray(r)&&Array.isArray(r.cells)),'no nested arrays in storage');
+  assert.deepEqual(normalizeTables(st)[0].rows,[['1','2'],['3','4']]);
+  console.log('ok tablesForStorage');
+}
