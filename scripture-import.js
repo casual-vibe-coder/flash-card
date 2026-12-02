@@ -1,6 +1,6 @@
 // Bulk import of Quran verses / hadith as manual cards.
 // Accepts (a) a simple labelled text format (blocks separated by a line of --- or blank lines) or (b) JSON.
-//   TYPE: quran | hadith          (optional: guessed from the reference when missing)
+//   TYPE: quran | hadith | dua          (optional: guessed from the reference when missing)
 //   REFERENCE: Al-Baqarah 2:255   (optional)
 //   FRONT: <Arabic text>          (required; may span lines)
 //   BACK: <English translation>   (optional)
@@ -8,7 +8,7 @@
 //   SOURCE: Level 5 · Lessons 3–4 (optional, where it appeared in class)
 // The text is kept EXACTLY as written (only the surrounding whitespace of each field is trimmed).
 
-export const QURAN = 'quran_verse', HADITH = 'hadith';
+export const QURAN = 'quran_verse', HADITH = 'hadith', DUA = 'dua';
 const FIELDS = ['TYPE', 'REFERENCE', 'FRONT', 'BACK', 'NOTES', 'SOURCE'];
 const ALIASES = { REF: 'REFERENCE', ARABIC: 'FRONT', TEXT: 'FRONT', TRANSLATION: 'BACK', ENGLISH: 'BACK', NOTE: 'NOTES', LESSON: 'SOURCE', FROM: 'SOURCE', KIND: 'TYPE' };
 
@@ -17,12 +17,14 @@ export function normalizeType(v) {
   if (!s) return '';
   if (/^(quran|qur|quranverse|quranic|verse|ayah|ayat|ayaa?|آية|ايه|قرآن|قران)/.test(s)) return QURAN;
   if (/^(hadith|hadeeth|sunnah|حديث|hadis)/.test(s)) return HADITH;
+  if (/^(dua|duaa|dhikr|zikr|adhkar|supplication|invocation|دعاء|دعا|ادعية|أدعية|ذكر|اذكار|أذكار)/.test(s)) return DUA;
   return '';
 }
 // Guess the type when TYPE is missing: a surah:ayah reference or surah name => Quran; a hadith book / narrator => hadith.
 export function guessType({ reference = '', front = '' } = {}) {
   const r = String(reference);
   if (/\b\d{1,3}\s*[:：]\s*\d{1,3}/.test(r) || /^(surah|sura|سورة)/i.test(r.trim())) return QURAN;
+  if (/hisn|dua|du'a|supplication|adhkar|dhikr|حصن المسلم|دعاء|أذكار/i.test(r)) return DUA;
   if (/bukhari|muslim|tirmidhi|abu dawud|abu daud|nasa'?i|ibn majah|ahmad|muwatta|riyad|nawawi|arba'?in|hadith|رواه|البخاري|مسلم|الترمذي|أبو داود|النسائي|ابن ماجه/i.test(r)) return HADITH;
   if (/^[\s«"“]*(قال رسول الله|عن\s+\S+\s+رضي الله|قَالَ رَسُولُ|قَالَ النَّبِيُّ|عَنْ\s+\S+\s+رَضِيَ)/.test(String(front))) return HADITH;
   if (/[﴿﴾]/.test(String(front))) return QURAN;

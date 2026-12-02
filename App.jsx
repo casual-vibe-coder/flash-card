@@ -1655,8 +1655,17 @@ function GrammarTables({tables,fontSize=17}) {
 }
 
 // Front/back faces for Hadith / verse cards in review (shown exactly as typed).
+// Hadith / Quran / dua cards show the ENGLISH first and flip to the Arabic (Settings → Quran, Hadith & Dua). Cards with no
+// translation always show the Arabic first, since there is nothing to ask with.
+let _scriptureEnglishFirst=true;
+const setScriptureEnglishFirst=v=>{_scriptureEnglishFirst=!!v;};
+// Grammar cards: English concept name only on the front (the Arabic term appears on the back with the rule).
+let _grammarEnglishFirst=true;
+const setGrammarEnglishFirst=v=>{_grammarEnglishFirst=!!v;};
 function ManualFace({card,side}) {
-  const txt=side==="front"?(card.front??card.arabicBase):(card.back??card.english);
+  const frontTxt=card.front??card.arabicBase, backTxt=card.back??card.english;
+  const swap=_scriptureEnglishFirst&&!!(backTxt||"").trim()&&hasArabicChars(frontTxt)&&!hasArabicChars(backTxt);
+  const txt=side==="front"?(swap?backTxt:frontTxt):(swap?frontTxt:backTxt);
   const ar=hasArabicChars(txt);
   return (
     <>
@@ -1853,7 +1862,7 @@ function GrammarCardForm({card,onSave,onBack}) {
 // ─────────────────────────────────────────────────────────────
 // MANUAL CARDS — Hadith / Quran verse. Saved exactly as typed; never auto-generated.
 // ─────────────────────────────────────────────────────────────
-const MANUAL_TYPES={hadith:"Hadith",quran_verse:"Quran verse"};
+const MANUAL_TYPES={hadith:"Hadith",quran_verse:"Quran verse",dua:"Dua"};
 const hasArabicChars=t=>/[؀-ۿ]/.test(t||"");
 function buildManualCard(base,{cardType,front,back,reference,notes}){
   return {...base,wordType:"manual",isManual:true,cardType,front,back,reference:reference||"",notes:notes||"",
@@ -1890,7 +1899,7 @@ function ManualCardForm({initial=null,decks=[],defaultDeck="",onSave,onBack,onBu
       <div><label className="lbl">Back</label>
         <textarea className={`input${hasArabicChars(back)?" ar":""}`} dir="auto" rows={4} value={back} onChange={e=>setBack(e.target.value)} placeholder="Translation / answer" style={{fontSize:hasArabicChars(back)?22:15,lineHeight:1.8,resize:"vertical"}}/></div>
       <div><label className="lbl">Reference (optional)</label>
-        <input className="input" value={reference} onChange={e=>setReference(e.target.value)} placeholder={cardType==="quran_verse"?"e.g. Al-Baqarah 2:255":"e.g. Sahih al-Bukhari 1"}/></div>
+        <input className="input" value={reference} onChange={e=>setReference(e.target.value)} placeholder={cardType==="quran_verse"?"e.g. Al-Baqarah 2:255":cardType==="dua"?"e.g. Hisn al-Muslim · before sleeping":"e.g. Sahih al-Bukhari 1"}/></div>
       <div><label className="lbl">Notes (optional)</label>
         <input className="input" value={notes} onChange={e=>setNotes(e.target.value)}/></div>
       {!editing&&<DeckPicker decks={decks} value={deckId} onChange={setDeckId}/>}
@@ -4222,6 +4231,55 @@ function SettingsScreen({settings,setSettings,onBack,onSetCaptureDeck,usage,user
           </div>
         </div>
 
+        {/* Daily limits for Grammar and Quran/Hadith/Dua — same controls as Backlog Recovery above, but separate budgets. */}
+        <div style={{background:"var(--surface)",border:"1.5px solid var(--border)",borderRadius:"var(--r)",padding:"15px 17px"}}>
+          <div className="sec">Daily limits — Grammar & Quran / Hadith / Dua</div>
+          <div style={{fontSize:12,color:"var(--text3)",lineHeight:1.6,marginBottom:12}}>
+            Same idea as vocabulary, but each has its own budget: how many never-seen cards are released per day, and an optional cap on total reviews per day. Applies to the SRS rows in Master Review and to Study in each deck.
+          </div>
+          <div style={{display:"flex",flexDirection:"column",gap:16}}>
+            {[["grammar","Grammar (Nahw · Sarf · Balagha)"],["scripture","Quran · Hadith · Dua"]].map(([t,label])=>{
+              const d=TRACK_DEFAULTS[t];
+              return (
+                <div key={t} style={{display:"flex",flexDirection:"column",gap:10,paddingBottom:12,borderBottom:"1px solid var(--border)"}}>
+                  <div style={{fontSize:13.5,fontWeight:700,color:"var(--text)"}}>{label}</div>
+                  <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10}}>
+                    <div style={{fontSize:12.5,color:"var(--text2)"}}>New cards per day</div>
+                    <div className={`chk ${local[t+"NewPerDayEnabled"]!==false?"on":""}`} onClick={()=>set(t+"NewPerDayEnabled",local[t+"NewPerDayEnabled"]===false)}>{local[t+"NewPerDayEnabled"]!==false&&<Check size={11} color="white"/>}</div>
+                  </div>
+                  {local[t+"NewPerDayEnabled"]!==false&&(
+                    <input type="number" min="0" inputMode="numeric" className="input" placeholder="0 pauses new cards" value={local[t+"NewPerDayLimit"]??d.newLimit}
+                      onChange={e=>{const v=e.target.value;set(t+"NewPerDayLimit",v===""?"":Math.max(0,parseInt(v,10)||0));}}
+                      onBlur={()=>{if(local[t+"NewPerDayLimit"]==="")set(t+"NewPerDayLimit",0);}} style={{fontSize:13,padding:"9px 10px"}}/>
+                  )}
+                  <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10}}>
+                    <div style={{fontSize:12.5,color:"var(--text2)"}}>Cap reviews per day</div>
+                    <div className={`chk ${local[t+"MaxReviewsEnabled"]?"on":""}`} onClick={()=>set(t+"MaxReviewsEnabled",!local[t+"MaxReviewsEnabled"])}>{local[t+"MaxReviewsEnabled"]&&<Check size={11} color="white"/>}</div>
+                  </div>
+                  {local[t+"MaxReviewsEnabled"]&&(
+                    <input type="number" min="1" inputMode="numeric" className="input" placeholder="e.g. 50" value={local[t+"MaxReviews"]??d.cap}
+                      onChange={e=>{const n=parseInt(e.target.value,10);set(t+"MaxReviews",n>0?n:1);}} style={{fontSize:13,padding:"9px 10px"}}/>
+                  )}
+                </div>
+              );
+            })}
+            <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10}}>
+              <div style={{flex:1}}>
+                <div style={{fontSize:13,fontWeight:700,color:"var(--text)"}}>Grammar: English first</div>
+                <div style={{fontSize:11.5,color:"var(--text3)",marginTop:2,lineHeight:1.5}}>Show only the English concept name on the front; the Arabic term and the rule appear when you flip.</div>
+              </div>
+              <div className={`chk ${local.grammarEnglishFirst!==false?"on":""}`} onClick={()=>set("grammarEnglishFirst",local.grammarEnglishFirst===false)}>{local.grammarEnglishFirst!==false&&<Check size={11} color="white"/>}</div>
+            </div>
+            <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10}}>
+              <div style={{flex:1}}>
+                <div style={{fontSize:13,fontWeight:700,color:"var(--text)"}}>Quran / Hadith / Dua: English first</div>
+                <div style={{fontSize:11.5,color:"var(--text3)",marginTop:2,lineHeight:1.5}}>Show the English translation on the front and flip to reveal the Arabic. Cards with no translation always show the Arabic first.</div>
+              </div>
+              <div className={`chk ${local.scriptureEnglishFirst!==false?"on":""}`} onClick={()=>set("scriptureEnglishFirst",local.scriptureEnglishFirst===false)}>{local.scriptureEnglishFirst!==false&&<Check size={11} color="white"/>}</div>
+            </div>
+          </div>
+        </div>
+
         <div style={{background:"var(--surface)",border:"1.5px solid var(--border)",borderRadius:"var(--r)",padding:"15px 17px"}}>
           <div className="sec">Review Steps (Anki-style)</div>
           <div style={{display:"flex",flexDirection:"column",gap:14}}>
@@ -4534,7 +4592,7 @@ CRITICAL: Every Arabic word MUST have full tashkeel (فَتْحَة ضَمَّة
 // ─────────────────────────────────────────────────────────────
 // DECK SCREEN — with edit/delete deck
 // ─────────────────────────────────────────────────────────────
-function DeckScreen({deck,cards,allDecks=[],onMoveCards,onUpdateCard,onSetCapture,onAddManual,trackUsage,onStartStudy,onBack,onAddCards,onImportMore,onEditCard,onDeleteCard,onRenameDeck,onDeleteDeck,onSetDeckUnit,onSetDeckLastStudied,onTogglePinnedNew,onGraduateNow,poolThresholdDays,newCardsRemainingToday,savedIdx}) {
+function DeckScreen({deck,cards,allDecks=[],onMoveCards,onUpdateCard,onSetCapture,onAddManual,trackUsage,onStartStudy,onBack,onAddCards,onImportMore,onEditCard,onDeleteCard,onRenameDeck,onDeleteDeck,onSetDeckUnit,onSetDeckLastStudied,onTogglePinnedNew,onGraduateNow,poolThresholdDays,newCardsRemainingToday,newRemainingByTrack,savedIdx}) {
   const [deckMenu,setDeckMenu]=useState(false);
   const [renaming,setRenaming]=useState(false);
   const [linkingUnit,setLinkingUnit]=useState(false);
@@ -4642,7 +4700,10 @@ function DeckScreen({deck,cards,allDecks=[],onMoveCards,onUpdateCard,onSetCaptur
           // Study New pulls from the same daily release throttle as Master
           // Review — cap the count/session shown here to match, so the chip
           // never advertises more cards than a tap will actually deliver.
-          const eligibleNewCount=Math.min(newCount,newCardsRemainingToday??Infinity);
+          const eligibleNewCount=(()=>{ // each card kind draws on its own daily budget (vocab / grammar / Quran-Hadith-Dua)
+            const left={vocab:newCardsRemainingToday??Infinity,...(newRemainingByTrack||{})}; let n=0;
+            for(const c of cards){ if(!(c.status==="new"||!c.status)) continue; const t=c.wordType==="grammar"?"grammar":c.wordType==="manual"?"scripture":"vocab"; if(left[t]>0){left[t]--;n++;} }
+            return n; })();
           const now=Date.now();
           const dueC=cards.filter(c=>c.srsLastReview&&c.srsNextReview&&c.srsNextReview<=now).length;
           const weakNotDue=cards.filter(c=>c.status==="weak"&&!(c.srsLastReview&&c.srsNextReview&&c.srsNextReview<=now)).length;
@@ -4689,7 +4750,7 @@ function DeckScreen({deck,cards,allDecks=[],onMoveCards,onUpdateCard,onSetCaptur
             </div>
             <div style={{display:"flex",gap:6,flexWrap:"wrap",marginTop:8,alignItems:"center"}}>
               <select className="input" value={kindFilter} onChange={e=>setKindFilter(e.target.value)} style={{width:"auto",fontSize:12,padding:"5px 8px"}}>
-                <option value="all">All card types</option><option value="word">Words</option><option value="hadith">Hadith</option><option value="quran_verse">Quran verses</option>
+                <option value="all">All card types</option><option value="word">Words</option><option value="hadith">Hadith</option><option value="quran_verse">Quran verses</option><option value="dua">Duas</option>
               </select>
               <select className="input" value={typeFilter} onChange={e=>setTypeFilter(e.target.value)} style={{width:"auto",fontSize:12,padding:"5px 8px"}}>
                 <option value="all">All word types</option><option value="verb">Verbs</option><option value="noun">Nouns</option><option value="adjective">Adjectives</option><option value="other">Other</option>
@@ -5211,7 +5272,7 @@ Return ONLY valid JSON: {"sentence":"...","translation":"...","imagePrompt":"...
                 <>
                   <div className="sec" style={{marginBottom:16}}>{isGrammar?<>Grammar · <span className="ar">{SCIENCE_AR[card.grammarScience]||"قَوَاعِد"}</span>{card.lesson?` · ${card.lesson}`:""}</>:testForm?`${_learnerLang} · Give the ${FORM_LABELS[testForm]||testForm}`:_learnerLang}</div>
                   <div style={{fontFamily:"Lora,serif",fontSize:isGrammar?(card.english.length>40?22:28):38,fontWeight:600,lineHeight:1.25}}>{card.english}</div>
-                  {isGrammar&&card.arabicBase&&<div className="ar" style={{fontSize:24,color:"var(--harf)",marginTop:10}}>{card.arabicBase}</div>}
+                  {isGrammar&&card.arabicBase&&!_grammarEnglishFirst&&<div className="ar" style={{fontSize:24,color:"var(--harf)",marginTop:10}}>{card.arabicBase}</div>}
                   <div style={{fontSize:12,color:"var(--text3)",marginTop:20,fontWeight:500}}>{isGrammar?"Recall the rule, then tap to check ↓":testForm?`Tap to reveal the ${FORM_LABELS[testForm]||testForm} ↓`:"Tap to reveal Arabic ↓"}</div>
                 </>
               )}
@@ -9983,9 +10044,27 @@ CRITICAL: Every Arabic phrase must have full tashkeel.`,
 // Day" (Settings → Backlog Recovery) apply to.
 const SRS_MODES=["smart","due","weak","new","all","grammar"];
 // Grammar and Quran/Hadith have their own SRS tracks with the same Smart/Due/Weak/New/All queues as vocabulary.
-const TRACK_MODE_RE=/^(grammar|scripture):(smart|due|weak|new|all)$/;
+// trailing * = ignore the science/type chip and use every card in the track (the one-tap aggregate SRS rows)
+const TRACK_MODE_RE=/^(grammar|scripture):(smart|due|weak|new|all)(\*)?$/;
+const trackOfCard=c=>c?.wordType==="grammar"?"grammar":c?.wordType==="manual"?"scripture":null;
+const TRACK_DEFAULTS={grammar:{newLimit:5,cap:50},scripture:{newLimit:5,cap:50}};
+// Per-track daily limits for Grammar and Quran/Hadith/Dua (Settings → Daily limits): new cards per day + review cap,
+// same idea as the vocab Backlog Recovery settings but kept separate so one track never eats another's budget.
+function trackLimitsFrom(settings,today){
+  const out={};
+  for(const t of ["grammar","scripture"]){
+    const d=TRACK_DEFAULTS[t], nd=settings[t+"NewDaily"], rd=settings[t+"ReviewsDaily"];
+    const o={newEnabled:settings[t+"NewPerDayEnabled"]!==false,newLimit:settings[t+"NewPerDayLimit"]??d.newLimit,
+      newToday:nd?.date===today?(nd.count||0):0,capEnabled:!!settings[t+"MaxReviewsEnabled"],cap:settings[t+"MaxReviews"]??d.cap,
+      doneToday:rd?.date===today?(rd.count||0):0};
+    o.newRemaining=o.newEnabled?Math.max(0,o.newLimit-o.newToday):Infinity;
+    o.capRemaining=o.capEnabled?Math.max(0,o.cap-o.doneToday):Infinity;
+    out[t]=o;
+  }
+  return out;
+}
 const isSrsModeName=m=>SRS_MODES.includes(m)||TRACK_MODE_RE.test(m||"");
-function MasterReviewScreen({decks,cardStates,onBack,onSwipeCard,onUndoSwipe,onDeleteCard,onReinsertCard,onEditCard,onUpdateCard,onDeckTouched,onToggleWeakForm,trackUsage,onAddToFlashcard,studyLog,onLogStudy,onMasterReading,onMasterListening,onMasterSpeaking,poolThresholdDays,newPoolDaily,onNewPoolDeckDone,newCardsPerDayEnabled,newCardsPerDayLimit,newCardsIntroducedToday,maxReviewsPerDayEnabled,maxReviewsPerDay,reviewsDoneToday,onReviewLogged,onSaveAid,immersionMode,onSaveImmersionDef,grammarImmersionMode}) {
+function MasterReviewScreen({decks,cardStates,onBack,onSwipeCard,onUndoSwipe,onDeleteCard,onReinsertCard,onEditCard,onUpdateCard,onDeckTouched,onToggleWeakForm,trackUsage,onAddToFlashcard,studyLog,onLogStudy,onMasterReading,onMasterListening,onMasterSpeaking,poolThresholdDays,newPoolDaily,onNewPoolDeckDone,newCardsPerDayEnabled,newCardsPerDayLimit,newCardsIntroducedToday,maxReviewsPerDayEnabled,maxReviewsPerDay,reviewsDoneToday,onReviewLogged,trackLimits,onSaveAid,immersionMode,onSaveImmersionDef,grammarImmersionMode}) {
   const SCREEN_NAME="masterReview";
   const saved=useRef(loadScreen(SCREEN_NAME)||{}).current;
   const [started,setStarted]=useState(saved.started||false);
@@ -10096,7 +10175,12 @@ function MasterReviewScreen({decks,cardStates,onBack,onSwipeCard,onUndoSwipe,onD
     // Smart/Due/Weak/New/All reviews hit the ceiling, refuse to start
     // another SRS-mode session at all rather than silently opening an empty
     // one — Rotation/Review New are untouched, they have their own pacing.
-    if(isSrsMode&&maxReviewsPerDayEnabled&&reviewsDoneToday>=maxReviewsPerDay){
+    const trk=TRACK_MODE_RE.exec(startMode)?.[1]||null;
+    if(trk&&trackLimits?.[trk]&&trackLimits[trk].capRemaining<=0){
+      showToast(`You've hit today's ${trk==="grammar"?"grammar":"Quran/Hadith/Dua"} review cap (${trackLimits[trk].cap}) — come back tomorrow, or raise it in Settings → Daily limits.`,"error");
+      return;
+    }
+    if(isSrsMode&&!trk&&maxReviewsPerDayEnabled&&reviewsDoneToday>=maxReviewsPerDay){
       showToast(`You've hit today's review cap (${maxReviewsPerDay}) — come back tomorrow, or raise the cap in Settings.`,"error");
       return;
     }
@@ -10134,11 +10218,13 @@ function MasterReviewScreen({decks,cardStates,onBack,onSwipeCard,onUndoSwipe,onD
       // science (nahw/sarf/balagha) or type (hadith/Quran) chips. New cards here are not held back by the vocab
       // new-card throttle — these decks are small and have their own pace.
       const mt=TRACK_MODE_RE.exec(startMode); const track=mt?mt[1]:"grammar"; const kind=mt?mt[2]:"all";
-      const base=track==="grammar"?grammarAllCards.filter(c=>grammarSci==="all"||c.grammarScience===grammarSci)
-                                  :scriptureAllCards.filter(c=>scriptureType==="all"||c.cardType===scriptureType);
+      const everything=!!(mt&&mt[3]);
+      const base=track==="grammar"?grammarAllCards.filter(c=>everything||grammarSci==="all"||c.grammarScience===grammarSci)
+                                  :scriptureAllCards.filter(c=>everything||scriptureType==="all"||c.cardType===scriptureType);
       const tDue=base.filter(c=>c.srsLastReview&&c.srsNextReview&&c.srsNextReview<=now);
       const tWeak=base.filter(c=>c.status==="weak");
-      const tNew=[...base.filter(c=>c.status==="new"||!c.status)].sort((x,y)=>x.id<y.id?-1:x.id>y.id?1:0);
+      const newLeft=trackLimits?.[track]?.newRemaining??Infinity;
+      const tNew=[...base.filter(c=>c.status==="new"||!c.status)].sort((x,y)=>x.id<y.id?-1:x.id>y.id?1:0).slice(0,newLeft); // daily new-card throttle (Settings → Daily limits); "All" below stays unthrottled
       pool=kind==="smart"?[...sortByDueDate(tDue),...tWeak.filter(c=>!tDue.includes(c)),...tNew]
           :kind==="due"?[...sortByDueDate(tDue)]:kind==="weak"?[...tWeak]:kind==="new"?[...tNew]:[...sortByDueDate(base)];
     }
@@ -10147,7 +10233,9 @@ function MasterReviewScreen({decks,cardStates,onBack,onSwipeCard,onUndoSwipe,onD
     // for 200 cards, once only 40 of today's budget are left, that's what
     // you get — same "100 cards staring at you, not 2000" psychology as the
     // real Anki setting this mirrors.
-    const effectiveLimit=isSrsMode&&maxReviewsPerDayEnabled
+    const effectiveLimit=trk&&trackLimits?.[trk]
+      ?Math.min(limit,trackLimits[trk].capRemaining)
+      :isSrsMode&&maxReviewsPerDayEnabled
       ?Math.min(limit,Math.max(0,maxReviewsPerDay-reviewsDoneToday))
       :limit;
     pool=pool.slice(0,effectiveLimit);
@@ -10203,7 +10291,7 @@ function MasterReviewScreen({decks,cardStates,onBack,onSwipeCard,onUndoSwipe,onD
     onSwipeCard(card._deckId,card.id,ns,pendingTestForm(card)||selForm,grade);
     // Counts toward the Max Reviews Per Day cap — only for the real SRS
     // modes; Rotation/Review New have their own separate pacing controls.
-    if(isSrsModeName(mode)&&onReviewLogged) onReviewLogged();
+    if(isSrsModeName(mode)&&onReviewLogged) onReviewLogged(trackOfCard(card));
     touchCounts.current[card._deckId]=(touchCounts.current[card._deckId]||0)+1;
     const touchGoal=touchGoals.current[card._deckId]||DECK_TOUCH_THRESHOLD;
     if(touchCounts.current[card._deckId]===touchGoal){
@@ -10478,7 +10566,7 @@ Return ONLY valid JSON: {"sentence":"...","translation":"...","imagePrompt":"...
                   <>
                     <div className="sec" style={{marginBottom:16}}>Grammar · <span className="ar">قَوَاعِد</span></div>
                     <div style={{fontFamily:"Lora,serif",fontSize:card.english.length>40?22:28,fontWeight:600,lineHeight:1.25}}>{card.english}</div>
-                    {card.arabicBase&&<div className="ar" style={{fontSize:24,color:"var(--harf)",marginTop:10}}>{card.arabicBase}</div>}
+                    {card.arabicBase&&!_grammarEnglishFirst&&<div className="ar" style={{fontSize:24,color:"var(--harf)",marginTop:10}}>{card.arabicBase}</div>}
                     <div style={{fontSize:12,color:"var(--text3)",marginTop:20,fontWeight:500}}>Recall the rule, then tap to check ↓</div>
                   </>
                 ):(
@@ -10781,6 +10869,17 @@ Return ONLY valid JSON: {"sentence":"...","translation":"...","imagePrompt":"...
             : (()=>{ const nx=vocabAllCards.filter(c=>c.srsLastReview&&c.srsNextReview&&c.srsNextReview>now).reduce((m,c)=>Math.min(m,c.srsNextReview),Infinity);
                 return nx===Infinity?"0 due — rate some cards and they'll be scheduled here":`0 due · next one due in ${Math.max(1,Math.ceil((nx-now)/86400000))} day(s)`; })()}</div></div>
         </div>
+        {/* One-tap aggregate SRS rows, same idea as the vocab "SRS Review" row: everything due across Nahw + Sarf + Balagha (and Quran + Hadith). */}
+        {[{key:"grammar",title:"Grammar SRS Review",sub:"Nahw + Sarf + Balagha together",all:grammarAllCards,ar:"ق"},{key:"scripture",title:"Quran, Hadith & Dua SRS Review",sub:"Quran + Hadith + Dua together",all:scriptureAllCards,ar:"آ"}].filter(t=>t.all.length>0).map(t=>{
+          const dueN=Math.min(t.all.filter(c=>c.srsLastReview&&c.srsNextReview&&c.srsNextReview<=now).length,trackLimits?.[t.key]?.capRemaining??Infinity);
+          const nx=t.all.filter(c=>c.srsLastReview&&c.srsNextReview&&c.srsNextReview>now).reduce((m,c)=>Math.min(m,c.srsNextReview),Infinity);
+          return (
+            <div key={t.key} className="test-option" onClick={()=>{if(!dueN) return;setMode(`${t.key}:due*`);start(`${t.key}:due*`);}} style={!dueN?{opacity:.5,cursor:"default"}:{}}>
+              <div style={{width:40,height:40,borderRadius:12,background:"var(--harf-bg)",display:"flex",alignItems:"center",justifyContent:"center"}}><span className="ar" style={{fontSize:18,color:"var(--harf)",fontWeight:700}}>{t.ar}</span></div>
+              <div style={{flex:1}}><div style={{fontWeight:600,fontSize:14}}>{t.title}</div><div style={{fontSize:12,color:"var(--text3)",marginTop:2}}>{dueN?`${dueN} cards due — ${t.sub}`:(nx===Infinity?`0 due — rate some ${t.key==="grammar"?"grammar":"Quran/Hadith"} cards and they'll be scheduled here`:`0 due · next one due in ${Math.max(1,Math.ceil((nx-now)/86400000))} day(s)`)}</div></div>
+            </div>
+          );
+        })}
         {weakCards.length>0&&(
           <div className="test-option" onClick={()=>{setMode("weak");start("weak");}}>
             <div style={{width:40,height:40,borderRadius:12,background:"var(--weak-bg)",display:"flex",alignItems:"center",justifyContent:"center"}}><Target size={18} color="var(--weak)"/></div>
@@ -10805,20 +10904,23 @@ Return ONLY valid JSON: {"sentence":"...","translation":"...","imagePrompt":"...
         {(()=>{
           const tracks=[
             {key:"grammar",title:"Grammar Review",ar:"ق",all:grammarAllCards,chips:[["all","All"],...SCIENCES.filter(k=>grammarAllCards.some(c=>c.grammarScience===k)).map(k=>[k,`${SCIENCE_AR[k]} ${grammarAllCards.filter(c=>c.grammarScience===k).length}`])],sel:grammarSci,setSel:setGrammarSci,field:"grammarScience"},
-            {key:"scripture",title:"Quran & Hadith Review",ar:"آ",all:scriptureAllCards,chips:[["all","All"],["quran_verse",`Quran ${scriptureAllCards.filter(c=>c.cardType==="quran_verse").length}`],["hadith",`Hadith ${scriptureAllCards.filter(c=>c.cardType==="hadith").length}`]],sel:scriptureType,setSel:setScriptureType,field:"cardType"},
+            {key:"scripture",title:"Quran, Hadith & Dua Review",ar:"آ",all:scriptureAllCards,chips:[["all","All"],["quran_verse",`Quran ${scriptureAllCards.filter(c=>c.cardType==="quran_verse").length}`],["dua",`Dua ${scriptureAllCards.filter(c=>c.cardType==="dua").length}`],["hadith",`Hadith ${scriptureAllCards.filter(c=>c.cardType==="hadith").length}`]],sel:scriptureType,setSel:setScriptureType,field:"cardType"},
           ];
           return tracks.map(t=>{
             const base=t.all.filter(c=>t.sel==="all"||c[t.field]===t.sel);
             const due=base.filter(c=>c.srsLastReview&&c.srsNextReview&&c.srsNextReview<=now).length;
             const weak=base.filter(c=>c.status==="weak").length;
-            const fresh=base.filter(c=>c.status==="new"||!c.status).length;
+            const lim=trackLimits?.[t.key];
+            const fresh=Math.min(base.filter(c=>c.status==="new"||!c.status).length,lim?.newRemaining??Infinity);
             const counts={smart:due+base.filter(c=>c.status==="weak"&&!(c.srsLastReview&&c.srsNextReview&&c.srsNextReview<=now)).length+fresh,due,weak,new:fresh,all:base.length};
+            const limLine=lim?`New today ${lim.newToday}/${lim.newEnabled?lim.newLimit:"∞"}${lim.capEnabled?` · Reviews ${lim.doneToday}/${lim.cap}`:""} · change in Settings → Daily limits`:"";
             return (
               <div key={t.key} style={{background:"var(--surface)",border:"1.5px solid var(--border)",borderRadius:"var(--rs)",padding:"12px 14px"}}>
                 <div style={{display:"flex",alignItems:"center",gap:10,marginBottom:9}}>
                   <div style={{width:34,height:34,borderRadius:10,background:"var(--harf-bg)",display:"flex",alignItems:"center",justifyContent:"center"}}><span className="ar" style={{fontSize:16,color:"var(--harf)",fontWeight:700}}>{t.ar}</span></div>
-                  <div style={{flex:1}}><div style={{fontWeight:600,fontSize:14}}>{t.title} · SRS</div><div style={{fontSize:11.5,color:"var(--text3)"}}>{t.all.length?`${t.all.length} cards · spaced-repetition queues: Smart / Due / Weak / New / All`:(t.key==="grammar"?"No grammar cards yet — use Grammar Import to add some":"No Quran / Hadith cards yet — use Scripture Import or Add manual card")}</div></div>
+                  <div style={{flex:1}}><div style={{fontWeight:600,fontSize:14}}>{t.title} · SRS</div><div style={{fontSize:11.5,color:"var(--text3)"}}>{t.all.length?`${t.all.length} cards · spaced-repetition queues: Smart / Due / Weak / New / All`:(t.key==="grammar"?"No grammar cards yet — use Grammar Import to add some":"No Quran / Hadith / Dua cards yet — use Scripture Import or Add manual card")}</div></div>
                 </div>
+                {t.all.length>0&&limLine&&<div style={{fontSize:11,color:lim.capRemaining<=0?"var(--weak)":"var(--text3)",marginBottom:8}}>{limLine}</div>}
                 {t.chips.length>2&&<div style={{display:"flex",gap:6,flexWrap:"wrap",marginBottom:8}}>{t.chips.map(([k,l])=><button key={k} className={`chip ${t.sel===k?"chip-on":""}`} onClick={()=>t.setSel(k)} style={{padding:"4px 10px",fontSize:11.5}}>{l}</button>)}</div>}
                 <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>
                   {[["smart","Smart"],["due","Due"],["weak","Weak"],["new","New"],["all","All"]].map(([k,l])=>(
@@ -11711,7 +11813,7 @@ function ScriptureImportScreen({decks,cardStates,onBack,onSave}) {
     const cards=kept.map((it,n)=>buildManualCard({id:`c${ts}-${n}`,createdAt:ts,source:{text:"",type:"class",name:it.source||""}},{cardType:it.cardType,front:it.front,back:it.back,reference:it.reference,notes:it.notes}));
     onSave(deckId,cards);
   };
-  const chipStyle=t=>t==="quran_verse"?{bg:"var(--accent-bg)",fg:"var(--accent)"}:t==="hadith"?{bg:"var(--harf-bg)",fg:"var(--harf)"}:{bg:"var(--weak-bg)",fg:"var(--weak)"};
+  const chipStyle=t=>t==="quran_verse"?{bg:"var(--accent-bg)",fg:"var(--accent)"}:t==="hadith"?{bg:"var(--harf-bg)",fg:"var(--harf)"}:t==="dua"?{bg:"var(--know-bg)",fg:"var(--know)"}:{bg:"var(--weak-bg)",fg:"var(--weak)"};
   return (
     <div className="screen">
       <Hdr title="Bulk import Quran & Hadith" sub="Paste or upload many at once" onBack={onBack}/>
@@ -11730,7 +11832,7 @@ function ScriptureImportScreen({decks,cardStates,onBack,onSave}) {
         </>)}
         {items&&(<>
           <div style={{background:"var(--know-bg)",border:"1px solid var(--know-border)",borderRadius:"var(--rs)",padding:"10px 14px",fontSize:13.5,color:"var(--know)",fontWeight:600}}>
-            Found {items.length} entr{items.length===1?"y":"ies"} · {items.filter(i=>i.cardType==="quran_verse").length} Quran · {items.filter(i=>i.cardType==="hadith").length} hadith{items.some(i=>!i.cardType)?` · ${items.filter(i=>!i.cardType).length} need a type`:""}
+            Found {items.length} entr{items.length===1?"y":"ies"} · {items.filter(i=>i.cardType==="quran_verse").length} Quran · {items.filter(i=>i.cardType==="hadith").length} hadith · {items.filter(i=>i.cardType==="dua").length} dua{items.some(i=>!i.cardType)?` · ${items.filter(i=>!i.cardType).length} need a type`:""}
           </div>
           {warnings.map((w,i)=><div key={i} style={{background:"var(--weak-bg)",borderRadius:"var(--rxs)",padding:"8px 12px",fontSize:12,color:"var(--weak)"}}>⚠ {w}</div>)}
           {dupes>0&&<div style={{fontSize:12.5,color:"var(--weak)"}}>{dupes} already exist in your decks (marked below) — untick them to skip.</div>}
@@ -11739,7 +11841,7 @@ function ScriptureImportScreen({decks,cardStates,onBack,onSave}) {
               <div key={i} style={{background:"var(--surface)",border:"1px solid var(--border)",borderRadius:"var(--rs)",padding:"11px 13px",opacity:it.keep?1:.45}}>
                 <div style={{display:"flex",gap:8,alignItems:"center",marginBottom:7}}>
                   <input type="checkbox" checked={it.keep} onChange={e=>upd(i,"keep",e.target.checked)}/>
-                  <span onClick={()=>upd(i,"cardType",it.cardType==="quran_verse"?"hadith":it.cardType==="hadith"?"":"quran_verse")} title="Tap to change type" style={{fontSize:11,fontWeight:700,padding:"2px 9px",borderRadius:100,cursor:"pointer",background:chipStyle(it.cardType).bg,color:chipStyle(it.cardType).fg}}>{it.cardType?MANUAL_TYPES[it.cardType]:"Set type"}{it.typeGuessed&&it.cardType?" (guessed)":""}</span>
+                  <span onClick={()=>upd(i,"cardType",it.cardType==="quran_verse"?"hadith":it.cardType==="hadith"?"dua":it.cardType==="dua"?"":"quran_verse")} title="Tap to change type" style={{fontSize:11,fontWeight:700,padding:"2px 9px",borderRadius:100,cursor:"pointer",background:chipStyle(it.cardType).bg,color:chipStyle(it.cardType).fg}}>{it.cardType?MANUAL_TYPES[it.cardType]:"Set type"}{it.typeGuessed&&it.cardType?" (guessed)":""}</span>
                   <input value={it.reference} onChange={e=>upd(i,"reference",e.target.value)} placeholder="reference" style={{flex:1,minWidth:0,fontSize:12,padding:"3px 8px",border:"1px solid var(--border)",borderRadius:100,background:"var(--surface2)",color:"var(--text2)"}}/>
                   {dupOf(it)&&<span style={{fontSize:10.5,color:"var(--weak)",fontWeight:700}}>already saved</span>}
                 </div>
@@ -13528,6 +13630,30 @@ export default function App() {
   });
   const newCardsIntroducedTodayCount=settings.newCardsIntroducedDaily?.date===localDateKey()?(settings.newCardsIntroducedDaily.count||0):0;
   configureSrs(settings);
+  setScriptureEnglishFirst(settings.scriptureEnglishFirst!==false);
+  setGrammarEnglishFirst(settings.grammarEnglishFirst!==false);
+  const trackLimits=trackLimitsFrom(settings,localDateKey());
+  const logTrackNew=t=>setSettings(s=>{
+    const today=localDateKey(),k=t+"NewDaily";
+    const cur=s[k]?.date===today?s[k]:{date:today,count:0};
+    return {...s,[k]:{date:today,count:cur.count+1}};
+  });
+  const logTrackReview=t=>setSettings(s=>{
+    const today=localDateKey(),k=t+"ReviewsDaily";
+    const cur=s[k]?.date===today?s[k]:{date:today,count:0};
+    return {...s,[k]:{date:today,count:cur.count+1}};
+  });
+  // First review of a never-seen card spends that track's daily new-card budget (vocab, grammar, Quran/Hadith/Dua each have their own).
+  const markNewIntroduced=c=>{
+    if(!(c&&(c.status==="new"||!c.status))) return;
+    const t=trackOfCard(c);
+    if(t) logTrackNew(t); else logNewCardIntroduced();
+  };
+  // Deck-level new-card pick: each card draws on its own track's remaining budget.
+  const takeNewByTrack=cards=>{
+    const left={vocab:newCardsRemainingTodayCount,grammar:trackLimits.grammar.newRemaining,scripture:trackLimits.scripture.newRemaining};
+    return [...cards].sort((x,y)=>x.id<y.id?-1:x.id>y.id?1:0).filter(c=>{const t=trackOfCard(c)||"vocab"; if(left[t]>0){left[t]--;return true;} return false;});
+  };
   const newCardsRemainingTodayCount=settings.newCardsPerDayEnabled!==false?Math.max(0,(settings.newCardsPerDayLimit??20)-newCardsIntroducedTodayCount):Infinity;
   // Direct per-form weak flag, independent of the swipe/SRS flow — lets you
   // flag a SECOND form weak (e.g. Plural 2) while a different form (e.g.
@@ -13553,10 +13679,10 @@ export default function App() {
     // once, defeating the point. "All" is left unthrottled on purpose, same
     // as Master Review's "All Cards" — an explicit "show me everything" mode.
     const isDue=c=>c.srsLastReview&&c.srsNextReview&&c.srsNextReview<=now;
-    const toStudy=mode==="smart"?[...sortByDueDate(dc.filter(isDue)),...dc.filter(c=>c.status==="weak"&&!isDue(c)),...dc.filter(c=>c.status==="new"||!c.status).sort((x,y)=>x.id<y.id?-1:x.id>y.id?1:0).slice(0,newCardsRemainingTodayCount)]
+    const toStudy=mode==="smart"?[...sortByDueDate(dc.filter(isDue)),...dc.filter(c=>c.status==="weak"&&!isDue(c)),...takeNewByTrack(dc.filter(c=>c.status==="new"||!c.status))]
       :mode==="weak"?dc.filter(c=>c.status==="weak")
       :mode==="due"?dc.filter(c=>c.srsLastReview&&c.srsNextReview&&c.srsNextReview<=now)
-      :mode==="new"?[...dc.filter(c=>c.status==="new"||!c.status)].sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0).slice(0,newCardsRemainingTodayCount)
+      :mode==="new"?takeNewByTrack(dc.filter(c=>c.status==="new"||!c.status))
       :mode==="known"?dc.filter(c=>c.status==="known")
       :sortByDueDate(dc);
     if(!toStudy.length) return;
@@ -13583,7 +13709,7 @@ export default function App() {
         prevIdx:currentIdx,
         prevRes:{...sessionRes.current},
       });
-      if((prevCard.status==="new"||!prevCard.status)&&prevCard.wordType!=="grammar"&&prevCard.wordType!=="manual") logNewCardIntroduced();
+      markNewIntroduced(prevCard);
     }
     sessionRes.current[ns==="known"?"known":"weak"]++;
     if(!deckTouchStampedRef.current&&sessionRes.current.known+sessionRes.current.weak>=deckTouchGoalRef.current&&activeDeck){
@@ -13875,8 +14001,8 @@ export default function App() {
   // Master review swipe — updates the correct deck's card
   const handleMasterSwipe=(deckId,cardId,status,activeForm,grade)=>{
     const prevCard=(cardStates[deckId]||[]).find(c=>c.id===cardId);
-    // Grammar and Quran/Hadith cards have their own track — they must not eat the vocab daily new-card budget.
-    if(prevCard&&(prevCard.status==="new"||!prevCard.status)&&prevCard.wordType!=="grammar"&&prevCard.wordType!=="manual") logNewCardIntroduced();
+    // Grammar and Quran/Hadith/Dua cards have their own daily budgets — they must not eat the vocab one.
+    markNewIntroduced(prevCard);
     setCardStates(p=>({...p,[deckId]:(p[deckId]||[]).map(c=>{
       if(c.id!==cardId) return c;
       const srs=calculateSRS(c,grade||status);
@@ -13925,7 +14051,7 @@ export default function App() {
     settings:<SettingsScreen settings={settings} setSettings={setSettings} onSetCaptureDeck={id=>setDecks(p=>p.map(d=>({...d,isCapture:!!id&&d.id===id})))} onBack={()=>go("home")} usage={usage} user={user} onSignOut={handleSignOut} onReplayOnboarding={()=>setShowOnboarding(true)} profile={profile} setProfile={setProfile} studyLog={studyLog} onUpdateTargets={(t)=>setStudyLog(sl=>({...sl,targets:t}))} decks={decks} cardStates={cardStates} setCardStates={setCardStates} trackUsage={trackUsage} onResetUsage={resetUsageCounters} onResumeBulkFill={bulkGenerateImmersionDefs} isBulkAllowlisted={IMMERSION_BULK_ALLOWLIST.includes(user?.email)}/>,
     createDeck:<CreateDeckScreen onBack={()=>go("home")} onCreate={createDeck}/>,
     addCards:activeDeck&&<AddCardsScreen deck={activeDeck} decks={decks} onBack={()=>go("deck")} onSave={saveCards} trackUsage={trackUsage} nativeLanguage={learnerLang} cardStates={cardStates}/>,
-    deck:activeDeck&&<DeckScreen deck={activeDeck} cards={cardStates[activeDeck.id]||[]} allDecks={decks} trackUsage={trackUsage} onMoveCards={(ids,to)=>moveCards(activeDeck.id,ids,to)} onUpdateCard={c=>updateCardAnywhere(activeDeck.id,c)} onSetCapture={setCaptureDeck} onAddManual={()=>{setManualFrom("deck");go("manualCard");}} onStartStudy={startStudy} onBack={()=>go("home")} onAddCards={()=>{if(activeDeck.deckType==="grammar"){setGrammarTarget(activeDeck);go("grammarImport");}else go("addCards");}} onImportMore={()=>{setVocabTarget(activeDeck);go("vocabImport");}} onEditCard={c=>{setActiveCard(c);go("editCard");}} onDeleteCard={deleteCard} onRenameDeck={renameDeck} onDeleteDeck={deleteDeck} onSetDeckUnit={setDeckUnit} onSetDeckLastStudied={setDeckLastStudied} onTogglePinnedNew={togglePinnedNew} onGraduateNow={graduateNow} poolThresholdDays={getPoolThresholdDays(settings)} newCardsRemainingToday={newCardsRemainingTodayCount} savedIdx={{all:savedIdx.current[activeDeck.id+"_all"]||0,new:savedIdx.current[activeDeck.id+"_new"]||0,weak:savedIdx.current[activeDeck.id+"_weak"]||0,known:savedIdx.current[activeDeck.id+"_known"]||0,due:savedIdx.current[activeDeck.id+"_due"]||0}}/>,
+    deck:activeDeck&&<DeckScreen deck={activeDeck} cards={cardStates[activeDeck.id]||[]} allDecks={decks} trackUsage={trackUsage} onMoveCards={(ids,to)=>moveCards(activeDeck.id,ids,to)} onUpdateCard={c=>updateCardAnywhere(activeDeck.id,c)} onSetCapture={setCaptureDeck} onAddManual={()=>{setManualFrom("deck");go("manualCard");}} onStartStudy={startStudy} onBack={()=>go("home")} onAddCards={()=>{if(activeDeck.deckType==="grammar"){setGrammarTarget(activeDeck);go("grammarImport");}else go("addCards");}} onImportMore={()=>{setVocabTarget(activeDeck);go("vocabImport");}} onEditCard={c=>{setActiveCard(c);go("editCard");}} onDeleteCard={deleteCard} onRenameDeck={renameDeck} onDeleteDeck={deleteDeck} onSetDeckUnit={setDeckUnit} onSetDeckLastStudied={setDeckLastStudied} onTogglePinnedNew={togglePinnedNew} onGraduateNow={graduateNow} poolThresholdDays={getPoolThresholdDays(settings)} newCardsRemainingToday={newCardsRemainingTodayCount} newRemainingByTrack={{vocab:newCardsRemainingTodayCount,grammar:trackLimits.grammar.newRemaining,scripture:trackLimits.scripture.newRemaining}} savedIdx={{all:savedIdx.current[activeDeck.id+"_all"]||0,new:savedIdx.current[activeDeck.id+"_new"]||0,weak:savedIdx.current[activeDeck.id+"_weak"]||0,known:savedIdx.current[activeDeck.id+"_known"]||0,due:savedIdx.current[activeDeck.id+"_due"]||0}}/>,
     editCard:activeCard&&activeDeck&&(activeCard.wordType==="grammar"
       ?<GrammarCardForm key={activeCard.id} card={activeCard} onBack={()=>go("deck")} onSave={c=>saveEditedCard(c)}/>
       :activeCard.wordType==="manual"
@@ -13945,7 +14071,7 @@ export default function App() {
     progress:<ProgressScreen watchProgress={watchProgress} decks={decks} cardStates={cardStates} studyLog={mergeWatchStudyLog(studyLog,watchProgress.records)} onBack={()=>go("home")} onLogManual={(e)=>logStudy(e)}/>,
     masterReview:<MasterReviewScreen decks={decks} cardStates={cardStates} onBack={()=>go("home")} onDeleteCard={removeCardMeta} onReinsertCard={reinsertCard} onUpdateCard={updateCardAnywhere} onEditCard={editFromMaster} onSwipeCard={handleMasterSwipe} onUndoSwipe={restoreCard} onDeckTouched={touchDeck} onToggleWeakForm={toggleWeakForm} trackUsage={trackUsage} onAddToFlashcard={addToFlashcard} studyLog={studyLog} onLogStudy={logStudy} onSaveAid={saveCardAid}
       poolThresholdDays={getPoolThresholdDays(settings)} newPoolDaily={newPoolDailyToday} onNewPoolDeckDone={markNewPoolDeckDone}
-      newCardsPerDayEnabled={settings.newCardsPerDayEnabled!==false} newCardsPerDayLimit={settings.newCardsPerDayLimit??20} newCardsIntroducedToday={newCardsIntroducedTodayCount} maxReviewsPerDayEnabled={!!settings.maxReviewsPerDayEnabled} maxReviewsPerDay={settings.maxReviewsPerDay??100} reviewsDoneToday={reviewsDoneTodayCount} onReviewLogged={logReviewToday}
+      newCardsPerDayEnabled={settings.newCardsPerDayEnabled!==false} newCardsPerDayLimit={settings.newCardsPerDayLimit??20} newCardsIntroducedToday={newCardsIntroducedTodayCount} maxReviewsPerDayEnabled={!!settings.maxReviewsPerDayEnabled} maxReviewsPerDay={settings.maxReviewsPerDay??100} reviewsDoneToday={reviewsDoneTodayCount} onReviewLogged={t=>t?logTrackReview(t):logReviewToday()} trackLimits={trackLimits}
       immersionMode={!!settings.immersionMode} onSaveImmersionDef={saveCardImmersionDef} grammarImmersionMode={!!settings.grammarImmersionMode}
       onMasterReading={(pool)=>{setMasterPool(pool);go("masterReading");}}
       onMasterListening={(pool)=>{setMasterPool(pool);go("masterListening");}}

@@ -10,9 +10,10 @@ import {cardFromLookup} from './word-lookup.js';
 import {SCIENCES,SCIENCE_LABEL,SCIENCE_AR,cleanTag,normalizeTables,tablesToText,textToTables,tablesForStorage} from './grammar-structure.js';
 const source=fs.readFileSync(new URL('./App.jsx',import.meta.url),'utf8');
 const start=source.indexOf('let _deckApi='),end=source.indexOf('function WordPopup(',start);
-const compiled=transformSync(source.slice(start,end)+'\nglobalThis.api={GrammarCardForm,DeckPicker,ManualCardForm,ManualFace,buildManualCard,refactorMerge,defaultDeckId,_deckApi};',{loader:'jsx',jsxFactory:'React.createElement'}).code;
+const compiled=transformSync(source.slice(start,end)+'\nglobalThis.api={setScriptureEnglishFirst,GrammarCardForm,DeckPicker,ManualCardForm,ManualFace,buildManualCard,refactorMerge,defaultDeckId,_deckApi};',{loader:'jsx',jsxFactory:'React.createElement'}).code;
 const ctx={React,SCIENCES,SCIENCE_LABEL,SCIENCE_AR,cleanTag,normalizeTables,tablesToText,textToTables,tablesForStorage,...icons,useState:React.useState,useEffect:()=>{},FORM_LABELS:{past:'Past'},lookupWord:async()=>({}),cardFromLookup,RefreshCw:icons.RefreshCw};
 vm.createContext(ctx);vm.runInContext(compiled,ctx);
+ctx.setScriptureEnglishFirst=ctx.api.setScriptureEnglishFirst;
 const {GrammarCardForm,DeckPicker,ManualCardForm,ManualFace,buildManualCard,refactorMerge,defaultDeckId}=ctx.api;
 const html=n=>renderToStaticMarkup(n);
 
@@ -41,10 +42,16 @@ test('manual form needs only Front and a deck; edit form is pre-filled and has n
  const edit=html(React.createElement(ManualCardForm,{initial:{id:'c1',cardType:'hadith',front:'F-text',back:'B-text'},decks:[],onSave(){},onBack(){}}));
  assert(edit.includes('F-text')&&edit.includes('B-text'));assert(!edit.includes('Choose a deck'));
 });
-test('review faces show the typed text, with reference and notes only on the back',()=>{
+test('review faces: English first then Arabic (default), reference and notes only on the back',()=>{
  const card={cardType:'quran_verse',front:'الفاتحة',back:'The Opening',reference:'1:1',notes:'n1'};
  const f=html(React.createElement(ManualFace,{card,side:'front'})),b=html(React.createElement(ManualFace,{card,side:'back'}));
- assert(f.includes('الفاتحة')&&!f.includes('1:1'));assert(b.includes('The Opening')&&b.includes('1:1')&&b.includes('n1'));
+ assert(f.includes('The Opening')&&!f.includes('الفاتحة')&&!f.includes('1:1'));assert(b.includes('الفاتحة')&&b.includes('1:1')&&b.includes('n1'));
+ // no translation => Arabic stays on the front
+ const bare={cardType:'dua',front:'اللهم'};const bf=html(React.createElement(ManualFace,{card:bare,side:'front'}));assert(bf.includes('اللهم'));
+ // setting off => typed order
+ ctx.setScriptureEnglishFirst(false);
+ const f2=html(React.createElement(ManualFace,{card,side:'front'}));assert(f2.includes('الفاتحة')&&!f2.includes('The Opening'));
+ ctx.setScriptureEnglishFirst(true);
 });
 test('re-factor keeps sentence, notes, review state and aids; clears needsLookup; wrong plural is fixed',()=>{
  const card={id:'c9',wordType:'noun',arabicBase:'كتب',english:'book',forms:{singular:'كتب',plural:'كتابات',synonym:'مصحف'},notes:'my note',
