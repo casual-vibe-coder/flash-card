@@ -4645,15 +4645,17 @@ function DeckScreen({deck,cards,allDecks=[],onMoveCards,onUpdateCard,onSetCaptur
           const eligibleNewCount=Math.min(newCount,newCardsRemainingToday??Infinity);
           const now=Date.now();
           const dueC=cards.filter(c=>c.srsLastReview&&c.srsNextReview&&c.srsNextReview<=now).length;
-          const studyCounts={all:cards.length,new:eligibleNewCount,weak,known,due:dueC};
-          const studyCount=studyCounts[studyFilter]||cards.length;
+          const weakNotDue=cards.filter(c=>c.status==="weak"&&!(c.srsLastReview&&c.srsNextReview&&c.srsNextReview<=now)).length;
+          const smartCount=dueC+weakNotDue+eligibleNewCount;
+          const studyCounts={all:cards.length,new:eligibleNewCount,weak,known,due:dueC,smart:smartCount};
+          const studyCount=studyCounts[studyFilter]??cards.length;
           const filterSavedIdx=savedIdx?.[studyFilter]||0;
           const newLabel=eligibleNewCount<newCount?`New (${eligibleNewCount} of ${newCount})`:`New (${newCount})`;
           return (
             <div style={{display:"flex",flexDirection:"column",gap:8,marginBottom:20}}>
               <div className="sec">Study Filter</div>
               <div style={{display:"flex",gap:6,flexWrap:"wrap",marginBottom:4}}>
-                {[["all",`All (${cards.length})`],["new",newLabel],["weak",`Weak (${weak})`],["known",`Known (${known})`],["due",`Due (${dueC})`]].map(([k,label])=>(
+                {[["smart",`SRS Smart (${smartCount})`],["all",`All (${cards.length})`],["new",newLabel],["weak",`Weak (${weak})`],["known",`Known (${known})`],["due",`Due (${dueC})`]].map(([k,label])=>(
                   <button key={k} className={`chip ${studyFilter===k?"chip-on":""}`} onClick={()=>setStudyFilter(k)} style={{padding:"5px 11px",fontSize:12}}>{label}</button>
                 ))}
               </div>
@@ -4664,7 +4666,7 @@ function DeckScreen({deck,cards,allDecks=[],onMoveCards,onUpdateCard,onSetCaptur
               )}
               <button className="btn btn-primary" onClick={()=>onStartStudy(studyFilter,true)} disabled={!studyCount}
                 style={{width:"100%",padding:"13px",borderRadius:"var(--r)",fontSize:14,opacity:studyCount?1:0.5}}>
-                <BookOpen size={16}/> Study {studyFilter==="all"?"All":studyFilter.charAt(0).toUpperCase()+studyFilter.slice(1)} ({studyCount})
+                <BookOpen size={16}/> Study {studyFilter==="all"?"All":studyFilter==="smart"?"SRS Smart":studyFilter.charAt(0).toUpperCase()+studyFilter.slice(1)} ({studyCount})
               </button>
             </div>
           );
@@ -10805,7 +10807,7 @@ Return ONLY valid JSON: {"sentence":"...","translation":"...","imagePrompt":"...
             {key:"grammar",title:"Grammar Review",ar:"ق",all:grammarAllCards,chips:[["all","All"],...SCIENCES.filter(k=>grammarAllCards.some(c=>c.grammarScience===k)).map(k=>[k,`${SCIENCE_AR[k]} ${grammarAllCards.filter(c=>c.grammarScience===k).length}`])],sel:grammarSci,setSel:setGrammarSci,field:"grammarScience"},
             {key:"scripture",title:"Quran & Hadith Review",ar:"آ",all:scriptureAllCards,chips:[["all","All"],["quran_verse",`Quran ${scriptureAllCards.filter(c=>c.cardType==="quran_verse").length}`],["hadith",`Hadith ${scriptureAllCards.filter(c=>c.cardType==="hadith").length}`]],sel:scriptureType,setSel:setScriptureType,field:"cardType"},
           ];
-          return tracks.filter(t=>t.all.length>0).map(t=>{
+          return tracks.map(t=>{
             const base=t.all.filter(c=>t.sel==="all"||c[t.field]===t.sel);
             const due=base.filter(c=>c.srsLastReview&&c.srsNextReview&&c.srsNextReview<=now).length;
             const weak=base.filter(c=>c.status==="weak").length;
@@ -10815,7 +10817,7 @@ Return ONLY valid JSON: {"sentence":"...","translation":"...","imagePrompt":"...
               <div key={t.key} style={{background:"var(--surface)",border:"1.5px solid var(--border)",borderRadius:"var(--rs)",padding:"12px 14px"}}>
                 <div style={{display:"flex",alignItems:"center",gap:10,marginBottom:9}}>
                   <div style={{width:34,height:34,borderRadius:10,background:"var(--harf-bg)",display:"flex",alignItems:"center",justifyContent:"center"}}><span className="ar" style={{fontSize:16,color:"var(--harf)",fontWeight:700}}>{t.ar}</span></div>
-                  <div style={{flex:1}}><div style={{fontWeight:600,fontSize:14}}>{t.title}</div><div style={{fontSize:11.5,color:"var(--text3)"}}>{t.all.length} cards · same Smart / Due / Weak / New / All queues</div></div>
+                  <div style={{flex:1}}><div style={{fontWeight:600,fontSize:14}}>{t.title} · SRS</div><div style={{fontSize:11.5,color:"var(--text3)"}}>{t.all.length?`${t.all.length} cards · spaced-repetition queues: Smart / Due / Weak / New / All`:(t.key==="grammar"?"No grammar cards yet — use Grammar Import to add some":"No Quran / Hadith cards yet — use Scripture Import or Add manual card")}</div></div>
                 </div>
                 {t.chips.length>2&&<div style={{display:"flex",gap:6,flexWrap:"wrap",marginBottom:8}}>{t.chips.map(([k,l])=><button key={k} className={`chip ${t.sel===k?"chip-on":""}`} onClick={()=>t.setSel(k)} style={{padding:"4px 10px",fontSize:11.5}}>{l}</button>)}</div>}
                 <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>
@@ -13550,7 +13552,9 @@ export default function App() {
     // way to bypass it entirely and dump a whole batch into the SRS cycle at
     // once, defeating the point. "All" is left unthrottled on purpose, same
     // as Master Review's "All Cards" — an explicit "show me everything" mode.
-    const toStudy=mode==="weak"?dc.filter(c=>c.status==="weak")
+    const isDue=c=>c.srsLastReview&&c.srsNextReview&&c.srsNextReview<=now;
+    const toStudy=mode==="smart"?[...sortByDueDate(dc.filter(isDue)),...dc.filter(c=>c.status==="weak"&&!isDue(c)),...dc.filter(c=>c.status==="new"||!c.status).sort((x,y)=>x.id<y.id?-1:x.id>y.id?1:0).slice(0,newCardsRemainingTodayCount)]
+      :mode==="weak"?dc.filter(c=>c.status==="weak")
       :mode==="due"?dc.filter(c=>c.srsLastReview&&c.srsNextReview&&c.srsNextReview<=now)
       :mode==="new"?[...dc.filter(c=>c.status==="new"||!c.status)].sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0).slice(0,newCardsRemainingTodayCount)
       :mode==="known"?dc.filter(c=>c.status==="known")
