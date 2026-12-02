@@ -4624,16 +4624,16 @@ function DeckScreen({deck,cards,allDecks=[],onMoveCards,onUpdateCard,onSetCaptur
   const known=cards.filter(c=>c.status==="known").length;
   const dueCount=getDueCount(cards);
   const pct=cards.length>0?Math.round((known/cards.length)*100):0;
-  const nahwCount=cards.filter(c=>c.grammarScience==="nahw").length;
-  const sarfCount=cards.filter(c=>c.grammarScience==="sarf").length;
-  const balaghaCount=cards.filter(c=>c.grammarScience==="balagha").length;
+  const nahwCount=cards.filter(c=>c.wordType==="grammar"&&sciOf(c)==="nahw").length;
+  const sarfCount=cards.filter(c=>c.wordType==="grammar"&&sciOf(c)==="sarf").length;
+  const balaghaCount=cards.filter(c=>c.wordType==="grammar"&&sciOf(c)==="balagha").length;
   const [lessonFilter,setLessonFilter]=useState("all");
   const lessonTags=[...new Set(cards.map(c=>c.lesson).filter(Boolean))];
 
   const filteredCards=cards.filter(c=>{
     if(statusFilter==="due"&&c.srsNextReview&&c.srsNextReview>Date.now()) return false;
     if(statusFilter!=="all"&&statusFilter!=="due"&&c.status!==statusFilter) return false;
-    if(scienceFilter!=="all"&&c.grammarScience!==scienceFilter) return false;
+    if(scienceFilter!=="all"&&sciOf(c)!==scienceFilter) return false;
     if(lessonFilter!=="all"&&(lessonFilter==="__none"?!!c.lesson:c.lesson!==lessonFilter)) return false;
     if(kindFilter!=="all"&&cardKind(c)!==kindFilter) return false;
     if(typeFilter!=="all"&&(c.wordType!==typeFilter)) return false;
@@ -10045,7 +10045,11 @@ CRITICAL: Every Arabic phrase must have full tashkeel.`,
 const SRS_MODES=["smart","due","weak","new","all","grammar"];
 // Grammar and Quran/Hadith have their own SRS tracks with the same Smart/Due/Weak/New/All queues as vocabulary.
 // trailing * = ignore the science/type chip and use every card in the track (the one-tap aggregate SRS rows)
-const TRACK_MODE_RE=/^(grammar|scripture):(smart|due|weak|new|all)(\*)?$/;
+// @cat = limit to one category (nahw/sarf/balagha or quran_verse/hadith/dua) — the per-category buttons, each with its own resumable session
+const TRACK_MODE_RE=/^(grammar|scripture):(smart|due|weak|new|all)(\*|@[a-z_]+)?$/;
+const trackCatOf=(track,c)=>track==="grammar"?sciOf(c):c.cardType;
+// Grammar cards tagged "other" (or untagged) are treated as Nahw everywhere in review/filters, so every card lands in one of the three sciences.
+const sciOf=c=>(c&&["nahw","sarf","balagha"].includes(c.grammarScience))?c.grammarScience:"nahw";
 const trackOfCard=c=>c?.wordType==="grammar"?"grammar":c?.wordType==="manual"?"scripture":null;
 const TRACK_DEFAULTS={grammar:{newLimit:5,cap:50},scripture:{newLimit:5,cap:50}};
 // Per-track daily limits for Grammar and Quran/Hadith/Dua (Settings → Daily limits): new cards per day + review cap,
@@ -10098,6 +10102,18 @@ function MasterReviewScreen({decks,cardStates,onBack,onSwipeCard,onUndoSwipe,onD
   const [selForm,setSelForm]=useState(null);
   const startRef=useRef(null);
   // Persist session for resume
+  // Category sessions (Nahw / Sarf / Balagha / Quran / Hadith / Dua) each keep their OWN resumable session, so several can be
+  // paused and picked up independently. catSaved: { "<mode>@<cat>": {cards,idx,results} }; activeKey = which one is running.
+  const [catSaved,setCatSaved]=useState(()=>{ const o={}; for(const [k,v] of Object.entries(saved.catSaved||{})) o[k]={...v,cards:hydrateSessionCards(v.cards,cardStates)}; return o; });
+  const activeKey=useRef(saved.started&&TRACK_MODE_RE.test(saved.mode||"")&&(saved.mode||"").includes("@")?saved.mode:null); // survives a page reload mid-session
+  const persistProgress=obj=>{
+    const k=activeKey.current;
+    if(k) setCatSaved(p=>{ const n={...p}; if(obj) n[k]=obj; else delete n[k]; return n; });
+    else setSavedSession(obj);
+  };
+  // Own session size for the grammar/scripture categories (independent of the vocab "Cards Per Session" above).
+  const [trackSize,setTrackSize]=useState(()=>{ try{ const v=parseInt(localStorage.getItem("arabic_fc_track_session_size")||"0",10); return v>0?v:0; }catch{ return 0; } });
+  const pickTrackSize=n=>{ setTrackSize(n); try{ localStorage.setItem("arabic_fc_track_session_size",String(n)); }catch{} };
   const [savedSession,setSavedSession]=useState(()=>saved.savedSession
     ?{...saved.savedSession,cards:hydrateSessionCards(saved.savedSession.cards,cardStates)}
     :null); // {cards,idx,results,mode}
@@ -10119,15 +10135,16 @@ function MasterReviewScreen({decks,cardStates,onBack,onSwipeCard,onUndoSwipe,onD
 
   // Persist screen state only while a session is active or pausable; otherwise leave storage cleared
   useEffect(()=>{
-    if(started||savedSession){
+    if(started||savedSession||Object.keys(catSaved).length){
       saveScreen(SCREEN_NAME,{
         started,mode,limit,masterModulePool,
+        catSaved:Object.fromEntries(Object.entries(catSaved).map(([k,v])=>[k,{...v,cards:deflateSessionCards(v.cards)}])),
         sessionCards:deflateSessionCards(sessionCards),
         idx,results,
         savedSession:savedSession?{...savedSession,cards:deflateSessionCards(savedSession.cards)}:null,
       });
     }
-  },[started,mode,limit,masterModulePool,sessionCards,idx,results,savedSession]);
+  },[started,mode,limit,masterModulePool,sessionCards,idx,results,savedSession,catSaved]);
 
   // Grammar cards now join the real SRS queues here (Due/Weak/New/All) just
   // like vocab — they still render differently (see isGrammar below) and
@@ -10175,7 +10192,9 @@ function MasterReviewScreen({decks,cardStates,onBack,onSwipeCard,onUndoSwipe,onD
     // Smart/Due/Weak/New/All reviews hit the ceiling, refuse to start
     // another SRS-mode session at all rather than silently opening an empty
     // one — Rotation/Review New are untouched, they have their own pacing.
-    const trk=TRACK_MODE_RE.exec(startMode)?.[1]||null;
+    const trkMatch=TRACK_MODE_RE.exec(startMode);
+    const trk=trkMatch?.[1]||null;
+    activeKey.current=trkMatch?.[3]&&trkMatch[3][0]==="@"?startMode:null; // category buttons run as their own session
     if(trk&&trackLimits?.[trk]&&trackLimits[trk].capRemaining<=0){
       showToast(`You've hit today's ${trk==="grammar"?"grammar":"Quran/Hadith/Dua"} review cap (${trackLimits[trk].cap}) — come back tomorrow, or raise it in Settings → Daily limits.`,"error");
       return;
@@ -10218,9 +10237,10 @@ function MasterReviewScreen({decks,cardStates,onBack,onSwipeCard,onUndoSwipe,onD
       // science (nahw/sarf/balagha) or type (hadith/Quran) chips. New cards here are not held back by the vocab
       // new-card throttle — these decks are small and have their own pace.
       const mt=TRACK_MODE_RE.exec(startMode); const track=mt?mt[1]:"grammar"; const kind=mt?mt[2]:"all";
-      const everything=!!(mt&&mt[3]);
-      const base=track==="grammar"?grammarAllCards.filter(c=>everything||grammarSci==="all"||c.grammarScience===grammarSci)
-                                  :scriptureAllCards.filter(c=>everything||scriptureType==="all"||c.cardType===scriptureType);
+      const sfx=mt&&mt[3]; const everything=sfx==="*"; const catOverride=sfx&&sfx[0]==="@"?sfx.slice(1):null;
+      const sel=track==="grammar"?grammarSci:scriptureType;
+      const src=track==="grammar"?grammarAllCards:scriptureAllCards;
+      const base=src.filter(c=>catOverride?trackCatOf(track,c)===catOverride:(everything||sel==="all"||trackCatOf(track,c)===sel));
       const tDue=base.filter(c=>c.srsLastReview&&c.srsNextReview&&c.srsNextReview<=now);
       const tWeak=base.filter(c=>c.status==="weak");
       const newLeft=trackLimits?.[track]?.newRemaining??Infinity;
@@ -10234,7 +10254,7 @@ function MasterReviewScreen({decks,cardStates,onBack,onSwipeCard,onUndoSwipe,onD
     // you get — same "100 cards staring at you, not 2000" psychology as the
     // real Anki setting this mirrors.
     const effectiveLimit=trk&&trackLimits?.[trk]
-      ?Math.min(limit,trackLimits[trk].capRemaining)
+      ?Math.min(trackSize||Infinity,trackLimits[trk].capRemaining)
       :isSrsMode&&maxReviewsPerDayEnabled
       ?Math.min(limit,Math.max(0,maxReviewsPerDay-reviewsDoneToday))
       :limit;
@@ -10250,7 +10270,8 @@ function MasterReviewScreen({decks,cardStates,onBack,onSwipeCard,onUndoSwipe,onD
       pool.forEach(c=>{if(deckCards.has(c.id)&&!tagged.find(t=>t.id===c.id)) tagged.push({...c,_deckId:deck.id});});
     }
     setSessionCards(tagged);setIdx(0);setResults({known:0,weak:0});setFlipped(false);setStarted(true);
-    setSavedSession(null);swipeHist.current=[];touchCounts.current={};
+    if(activeKey.current) setCatSaved(p=>{const n={...p};delete n[activeKey.current];return n;}); else setSavedSession(null);
+    swipeHist.current=[];touchCounts.current={};
     // "Review New" counts a deck done once every one of ITS cards THAT MADE
     // IT INTO THIS SESSION is rated — unlike Rotation's DECK_TOUCH_THRESHOLD
     // cap, a daily-review deck shouldn't be markable "done" partway through
@@ -10261,10 +10282,12 @@ function MasterReviewScreen({decks,cardStates,onBack,onSwipeCard,onUndoSwipe,onD
     startRef.current=Date.now();
   };
 
-  const resumeSession=()=>{
-    if(!savedSession) return;
-    touchGoals.current=deckTouchGoals(savedSession.cards);
-    setSessionCards(savedSession.cards);setIdx(savedSession.idx);setResults(savedSession.results);
+  const resumeSession=(key=null)=>{
+    const s=key?catSaved[key]:savedSession;
+    if(!s) return;
+    activeKey.current=key; if(key) setMode(key);
+    touchGoals.current=deckTouchGoals(s.cards);
+    setSessionCards(s.cards);setIdx(s.idx);setResults(s.results);
     setFlipped(false);setSelForm(null);setStarted(true);startRef.current=Date.now();
   };
 
@@ -10308,13 +10331,13 @@ function MasterReviewScreen({decks,cardStates,onBack,onSwipeCard,onUndoSwipe,onD
       setIdx(nextIdx);setFlipped(false);setSelForm(null);setGen(null);setGenLoading(false);
       if(window.speechSynthesis) window.speechSynthesis.cancel();setMPlaying(false);
       // Save for resume
-      setSavedSession({cards:sessionCards,idx:nextIdx,results:newResults});
+      persistProgress({cards:sessionCards,idx:nextIdx,results:newResults});
     } else {
       if(startRef.current){
         const mins=Math.max(1,Math.round((Date.now()-startRef.current)/60000));
         onLogStudy({type:"app",module:"vocab",minutes:mins,subtype:"master-review"});
       }
-      setStarted(false);setMode("done");setSavedSession(null);
+      setStarted(false);setMode("done");persistProgress(null);activeKey.current=null;
       saveScreen(SCREEN_NAME,null);saveSession(null);
     }
   };
@@ -10332,12 +10355,12 @@ function MasterReviewScreen({decks,cardStates,onBack,onSwipeCard,onUndoSwipe,onD
     setFlipped(false);setSelForm(null);setGen(null);setGenLoading(false);
     if(window.speechSynthesis) window.speechSynthesis.cancel();setMPlaying(false);
     if(nextCards.length===0){
-      setStarted(false);setMode("done");setSavedSession(null);
+      setStarted(false);setMode("done");persistProgress(null);activeKey.current=null;
       saveScreen(SCREEN_NAME,null);saveSession(null);
     } else {
       const nextIdx=Math.min(wasIdx,nextCards.length-1);
       setSessionCards(nextCards);setIdx(nextIdx);
-      setSavedSession({cards:nextCards,idx:nextIdx,results});
+      persistProgress({cards:nextCards,idx:nextIdx,results});
     }
     showToast("Card deleted","info",10000,{label:"Undo",onClick:()=>{
       onReinsertCard(card._deckId,meta.removed,meta.stateIdx);
@@ -10355,7 +10378,7 @@ function MasterReviewScreen({decks,cardStates,onBack,onSwipeCard,onUndoSwipe,onD
     setResults(snap.prevResults);
     setFlipped(false);setSelForm(null);setGen(null);setGenLoading(false);
     if(window.speechSynthesis) window.speechSynthesis.cancel();setMPlaying(false);
-    setSavedSession({cards:sessionCards,idx:snap.prevIdx,results:snap.prevResults});
+    persistProgress({cards:sessionCards,idx:snap.prevIdx,results:snap.prevResults});
   };
 
   // Default form + learning-aid cache load for whatever card is now current
@@ -10443,8 +10466,8 @@ function MasterReviewScreen({decks,cardStates,onBack,onSwipeCard,onUndoSwipe,onD
             <div className="progress-fill" style={{width:`${pct}%`,background:pct>=70?"var(--know)":"var(--weak)"}}/>
           </div>
           <div style={{display:"flex",gap:8}}>
-            <button className="btn" onClick={()=>{saveScreen(SCREEN_NAME,null);saveSession(null);setMode("smart");}} style={{flex:1,background:"var(--surface2)",color:"var(--text2)",padding:"13px",borderRadius:"var(--rs)",fontWeight:600}}>Review Again</button>
-            <button className="btn btn-primary" onClick={()=>{saveScreen(SCREEN_NAME,null);saveSession(null);onBack();}} style={{flex:1,padding:"13px",borderRadius:"var(--rs)"}}> Home</button>
+            <button className="btn" onClick={()=>{if(!Object.keys(catSaved).length&&!savedSession) saveScreen(SCREEN_NAME,null);saveSession(null);setMode("smart");}} style={{flex:1,background:"var(--surface2)",color:"var(--text2)",padding:"13px",borderRadius:"var(--rs)",fontWeight:600}}>Review Again</button>
+            <button className="btn btn-primary" onClick={()=>{if(!Object.keys(catSaved).length&&!savedSession) saveScreen(SCREEN_NAME,null);saveSession(null);onBack();}} style={{flex:1,padding:"13px",borderRadius:"var(--rs)"}}> Home</button>
           </div>
         </div>
       </div>
@@ -10903,11 +10926,21 @@ Return ONLY valid JSON: {"sentence":"...","translation":"...","imagePrompt":"...
         {/* Grammar and Quran/Hadith each get their own SRS track with the same queues as vocabulary. */}
         {(()=>{
           const tracks=[
-            {key:"grammar",title:"Grammar Review",ar:"ق",all:grammarAllCards,chips:[["all","All"],...SCIENCES.filter(k=>grammarAllCards.some(c=>c.grammarScience===k)).map(k=>[k,`${SCIENCE_AR[k]} ${grammarAllCards.filter(c=>c.grammarScience===k).length}`])],sel:grammarSci,setSel:setGrammarSci,field:"grammarScience"},
+            {key:"grammar",title:"Grammar Review",ar:"ق",all:grammarAllCards,chips:[["all","All"],...SCIENCES.filter(k=>grammarAllCards.some(c=>sciOf(c)===k)).map(k=>[k,`${SCIENCE_AR[k]} ${grammarAllCards.filter(c=>sciOf(c)===k).length}`])],sel:grammarSci,setSel:setGrammarSci,field:"grammarScience"},
             {key:"scripture",title:"Quran, Hadith & Dua Review",ar:"آ",all:scriptureAllCards,chips:[["all","All"],["quran_verse",`Quran ${scriptureAllCards.filter(c=>c.cardType==="quran_verse").length}`],["dua",`Dua ${scriptureAllCards.filter(c=>c.cardType==="dua").length}`],["hadith",`Hadith ${scriptureAllCards.filter(c=>c.cardType==="hadith").length}`]],sel:scriptureType,setSel:setScriptureType,field:"cardType"},
           ];
-          return tracks.map(t=>{
-            const base=t.all.filter(c=>t.sel==="all"||c[t.field]===t.sel);
+          const CAT_NAME={nahw:"Nahw",sarf:"Sarf",balagha:"Balagha",quran_verse:"Quran",hadith:"Hadith",dua:"Dua"};
+          const sizeRow=(
+            <div key="size" style={{background:"var(--surface)",border:"1.5px solid var(--border)",borderRadius:"var(--rs)",padding:"12px 14px"}}>
+              <div className="sec" style={{marginBottom:6}}>Grammar & Quran/Hadith/Dua · cards per session</div>
+              <div style={{fontSize:11.5,color:"var(--text3)",marginBottom:8}}>Separate from the vocab setting above. Applies to the Nahw / Sarf / Balagha / Quran / Hadith / Dua buttons below.</div>
+              <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>
+                {[[10,"10"],[20,"20"],[50,"50"],[0,"All"]].map(([n,l])=><button key={n} className={`chip ${trackSize===n?"chip-on":""}`} onClick={()=>pickTrackSize(n)} style={{padding:"5px 14px",fontSize:12}}>{l}</button>)}
+              </div>
+            </div>
+          );
+          return [sizeRow,...tracks.map(t=>{
+            const base=t.all.filter(c=>t.sel==="all"||trackCatOf(t.key,c)===t.sel);
             const due=base.filter(c=>c.srsLastReview&&c.srsNextReview&&c.srsNextReview<=now).length;
             const weak=base.filter(c=>c.status==="weak").length;
             const lim=trackLimits?.[t.key];
@@ -10921,6 +10954,32 @@ Return ONLY valid JSON: {"sentence":"...","translation":"...","imagePrompt":"...
                   <div style={{flex:1}}><div style={{fontWeight:600,fontSize:14}}>{t.title} · SRS</div><div style={{fontSize:11.5,color:"var(--text3)"}}>{t.all.length?`${t.all.length} cards · spaced-repetition queues: Smart / Due / Weak / New / All`:(t.key==="grammar"?"No grammar cards yet — use Grammar Import to add some":"No Quran / Hadith / Dua cards yet — use Scripture Import or Add manual card")}</div></div>
                 </div>
                 {t.all.length>0&&limLine&&<div style={{fontSize:11,color:lim.capRemaining<=0?"var(--weak)":"var(--text3)",marginBottom:8}}>{limLine}</div>}
+                {(()=>{ // one button per category — each runs (and resumes) its own SRS session independently
+                  const cats=t.chips.filter(([k])=>k!=="all"); if(!cats.length) return null;
+                  const nowT=Date.now();
+                  return (
+                    <div style={{display:"flex",flexDirection:"column",gap:6,marginBottom:10}}>
+                      {cats.map(([k])=>{
+                        const cb=t.all.filter(c=>trackCatOf(t.key,c)===k);
+                        const dueC=cb.filter(c=>c.srsLastReview&&c.srsNextReview&&c.srsNextReview<=nowT);
+                        const weakC=cb.filter(c=>c.status==="weak"&&!dueC.includes(c)).length;
+                        const newC=Math.min(cb.filter(c=>c.status==="new"||!c.status).length,lim?.newRemaining??Infinity);
+                        const total=dueC.length+weakC+newC;
+                        const key=`${t.key}:smart@${k}`;
+                        const sv=catSaved[key];
+                        return (
+                          <div key={k} style={{display:"flex",gap:6,alignItems:"stretch"}}>
+                            <button className="btn btn-primary" disabled={!total} onClick={()=>{setMode(key);start(key);}} style={{flex:1,justifyContent:"space-between",padding:"10px 12px",fontSize:13,opacity:total?1:.5}}>
+                              <span style={{fontWeight:700}}>{CAT_NAME[k]||k} · SRS</span>
+                              <span style={{fontSize:11.5,opacity:.9}}>{dueC.length} due · {weakC} weak · {newC} new</span>
+                            </button>
+                            {sv&&<button className="btn" onClick={()=>resumeSession(key)} style={{padding:"10px 12px",fontSize:12,background:"var(--surface2)",color:"var(--text)",whiteSpace:"nowrap"}}>Resume {sv.idx+1}/{sv.cards.length}</button>}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
                 {t.chips.length>2&&<div style={{display:"flex",gap:6,flexWrap:"wrap",marginBottom:8}}>{t.chips.map(([k,l])=><button key={k} className={`chip ${t.sel===k?"chip-on":""}`} onClick={()=>t.setSel(k)} style={{padding:"4px 10px",fontSize:11.5}}>{l}</button>)}</div>}
                 <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>
                   {[["smart","Smart"],["due","Due"],["weak","Weak"],["new","New"],["all","All"]].map(([k,l])=>(
@@ -10929,7 +10988,7 @@ Return ONLY valid JSON: {"sentence":"...","translation":"...","imagePrompt":"...
                 </div>
               </div>
             );
-          });
+          })];
         })()}
 
         {/* Queue breakdown */}
