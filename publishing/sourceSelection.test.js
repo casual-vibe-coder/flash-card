@@ -26,3 +26,23 @@ test('invalid cards and capacity failures are explicit, with no partial omission
   assert.throws(() => prepareSourceDeck({ title: 'Books' }, Array(2001).fill(card)), /2,000/)
   assert.throws(() => prepareSourceDeck({ title: '' }, [card]), /named deck/)
 })
+test('new learning content blocks the entire selection, with its card and field named', () => {
+  for (const [field, value] of Object.entries({ lesson: 'Lesson 1', section: 'Rules', root: 'كتب', gender: 'masculine', otherMeanings: ['volume'], immersionDef: { text: 'definition' }, aidByForm: { base: { example: 'text' } }, futureLearningField: 'keep me' })) {
+    assert.throws(() => prepareSourceDeck({ title: 'Books' }, [card, { ...card, id: 'second', [field]: value }]), e => e.message.includes('Card 2') && e.message.includes(field) && e.message.includes('Nothing was copied'))
+  }
+  assert.throws(() => prepareSourceDeck({ title: 'Grammar', deckType: 'grammar' }, [{ wordType: 'grammar', english: 'A rule', forms: {}, grammar: { explanation: 'Rule', examples: [], tables: [{ title: 'Table', rows: [['a']] }] } }]), /Card 1: grammar tables/)
+  assert.throws(() => prepareSourceDeck({ title: 'Grammar' }, [{ ...card, grammarScience: 'balagha' }]), /balagha/)
+  for (const wordType of ['manual', 'quran', 'hadith', 'dua', undefined]) assert.throws(() => prepareSourceDeck({ title: 'Cards' }, [{ ...card, wordType }]), /category/)
+  assert.throws(() => prepareSourceDeck({ title: 'Scripture', deckType: 'scripture' }, [card]), /deck category/)
+})
+test('empty optional tags/tables do not block supported grammar, and unavailable translations stay absent', () => {
+  const grammar = { wordType: 'grammar', english: 'Nouns', arabicBase: '', forms: {}, grammarScience: 'nahw', lesson: '', section: '', grammar: { explanation: 'Rule', examples: [{ ar: 'كِتَابٌ', en: '' }], tables: [] } }
+  const result = prepareSourceDeck({ title: 'Grammar', deckType: 'grammar' }, [grammar], () => 'g')
+  assert.deepEqual(result.cards[0].grammar, { explanation: 'Rule', examples: [{ ar: 'كِتَابٌ' }] })
+})
+test('source duplicates, oversized aggregate content and unsupported nested examples cannot truncate', () => {
+  assert.throws(() => prepareSourceDeck({ title: 'Books' }, [card, card]), /duplicate source identity/)
+  assert.throws(() => prepareSourceDeck({ title: 'Books' }, [{ ...card, examples: [{ ar: 'كِتَابٌ', explanation: 'Must not disappear' }] }]), /unsupported learning fields/)
+  const big = Array.from({ length: 300 }, (_, i) => ({ ...card, id: `c${i}`, english: 'x'.repeat(3000) }))
+  assert.throws(() => prepareSourceDeck({ title: 'Large' }, big), /too large/)
+})
