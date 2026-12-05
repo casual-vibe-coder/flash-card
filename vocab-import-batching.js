@@ -34,14 +34,21 @@ export function splitVocabBatch(b) {
 
 // Break an obvious word list (many short lines) into small batches up front so most lists never
 // need the retry-by-splitting path.
-export function presplitListBatches(batches) {
+// A batch that is a plain headword list (many short lines). Used to switch the AI into "every word"
+// mode so it doesn't skip basic words / particles the learner deliberately put on the list.
+export function isHeadwordList(text) {
+  const lines = String(text || '').split(/\n+/).map(l => l.trim()).filter(Boolean);
+  return lines.length >= 3 && lines.filter(l => l.length <= SHORT_LINE).length >= lines.length * 0.8;
+}
+
+export function presplitListBatches(batches, maxLines = MAX_LIST_LINES) {
   const out = [];
   for (const b of batches) {
     if (b.type !== 'text') { out.push(b); continue; }
     const lines = String(b.text).split(/\n+/).map(l => l.trim()).filter(Boolean);
-    const listLike = lines.length > MAX_LIST_LINES && lines.filter(l => l.length <= SHORT_LINE).length >= lines.length * 0.8;
+    const listLike = lines.length > maxLines && lines.filter(l => l.length <= SHORT_LINE).length >= lines.length * 0.8;
     if (!listLike) { out.push(b); continue; }
-    for (let i = 0; i < lines.length; i += MAX_LIST_LINES) out.push({ ...b, text: lines.slice(i, i + MAX_LIST_LINES).join('\n') });
+    for (let i = 0; i < lines.length; i += maxLines) out.push({ ...b, text: lines.slice(i, i + maxLines).join('\n') });
   }
   return out;
 }

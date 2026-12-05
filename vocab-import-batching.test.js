@@ -23,3 +23,12 @@ test('prose and short lists are left alone; truncated batches split in two witho
  assert.equal(imgs.length,2);assert.equal(imgs[1].images[0],'i2');assert.equal(imgs[1].pages[0].page,2);
  assert.equal(splitVocabBatch({type:'images',images:['i1'],pages:[]}),null);
 });
+
+import {isHeadwordList as _ihl, presplitListBatches as _pre} from './vocab-import-batching.js';
+test('headword list detection and configurable batch size', () => {
+  const list = Array.from({length: 30}, (_, i) => 'كَلِمَةٌ' + i).join('\n');
+  assert.equal(_ihl(list), true);
+  assert.equal(_ihl('This is a long explanatory sentence about grammar that is certainly longer than forty characters.\nAnother very long explanatory sentence that is more than forty characters in length.\nAnd a third long line of ordinary prose that should not count as a list of headwords.'), false);
+  assert.equal(_pre([{ type: 'text', text: list }], 8).length, 4);
+  assert.equal(_pre([{ type: 'text', text: list }]).length, 2);
+});

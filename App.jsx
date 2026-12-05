@@ -1,7 +1,7 @@
 import { lookupPrompt, parseLookup, cardFromLookup, draftCard } from "./word-lookup.js";
 import DuplicateFinder from "./DuplicateFinder.jsx";
 import {findExistingWord,normalizeDuplicateText} from "./card-duplicates.js";
-import {vocabLooksTruncated,splitVocabBatch,presplitListBatches} from "./vocab-import-batching.js";
+import {vocabLooksTruncated,splitVocabBatch,presplitListBatches,isHeadwordList} from "./vocab-import-batching.js";
 import {parseScriptureText,SCRIPTURE_TEMPLATE} from "./scripture-import.js";
 import {normalizeTables,tablesToText,textToTables,tablesForStorage} from "./grammar-structure.js";
 import {SCIENCES,SCIENCE_LABEL,SCIENCE_AR,normalizeScience,detectStructure,carryStructure,structureHint,applyDefaults,groupByScience,cleanTag} from "./grammar-structure.js";
@@ -11972,6 +11972,7 @@ const VOCAB_IMPORT_FIELDS = {
   noun:      ["singular","plural"],
   adjective: ["masculine","feminine","plural"],
   verb:      ["past","present","future","imperative","masdar","activePart","passivePart","harf"],
+  other:     [], // particles / prepositions / adverbs / phrases from a curated list: word + meaning only
 };
 const vocabPrompt=(nativeLanguage)=>`You are extracting Arabic VOCABULARY flashcards from a learner's textbook page or screenshot (curriculum register: Al-ʿArabiyyah Bayna Yadayk / Arabic Between Your Hands). The input may be a headword list, a vocab table, a glossary, or prose/example sentences — in English, Arabic, or both. Some input may be photographed/scanned pages.
 
@@ -12082,11 +12083,28 @@ async function generateConceptsForBatch(b,trackUsage,nativeLanguage,hint="",dept
   }
   return arr;
 }
+// Transient gateway/network failures (504 timeouts, 502/503, dropped connections) get 2 automatic retries
+// with a short pause, instead of failing the whole batch on the first hiccup.
+async function withTransientRetry(fn){
+  let lastErr;
+  for(let attempt=0;attempt<3;attempt++){
+    try{ return await fn(); }
+    catch(err){
+      lastErr=err;
+      if(!/(HTTP 5\d\d|\b50[234]\b|timed? ?out|timeout|network|Failed to fetch|overloaded|rate limit|\b429\b)/i.test(err?.message||"")) throw err;
+      await new Promise(r=>setTimeout(r,1500*(attempt+1)));
+    }
+  }
+  throw lastErr;
+}
+const VOCAB_LIST_MODE=`
+
+CURATED LIST MODE — the page below is a headword list the learner chose on purpose. Return EVERY entry as its own card. Do NOT skip a word because it seems basic, common, a particle, a preposition or an adverb (the "skip function words" rule above does NOT apply to this list). For a particle / preposition / adverb / short phrase use wordType "other" with "forms": {} and a short meaning. Output one card per input word — the number of cards must equal the number of distinct words given.`;
 async function generateVocabForBatch(b,trackUsage,nativeLanguage,depth=0){
-  const prompt=vocabPrompt(nativeLanguage);
-  const raw=b.type==="text"
-    ?await callClaudeWithTashkeel(`${prompt}\n\nTHE LEARNER'S PAGE:\n\n${b.text}`,4500,"vocab",trackUsage)
-    :await callClaudeVision([{type:"text",text:prompt+"\n\nThe learner's page is in the attached image(s)."},...b.images.map(u=>({type:"image_url",image_url:{url:u}}))],4500,"vocab",trackUsage);
+  const prompt=vocabPrompt(nativeLanguage)+((b.type==="text"&&isHeadwordList(b.text))?VOCAB_LIST_MODE:"");
+  const raw=await withTransientRetry(()=>b.type==="text"
+    ?callClaudeWithTashkeel(`${prompt}\n\nTHE LEARNER'S PAGE:\n\n${b.text}`,4500,"vocab",trackUsage)
+    :callClaudeVision([{type:"text",text:prompt+"\n\nThe learner's page is in the attached image(s)."},...b.images.map(u=>({type:"image_url",image_url:{url:u}}))],4500,"vocab",trackUsage));
   const arr=extractJSON(raw);
   if(!Array.isArray(arr)) throw new Error("Response was not a list");
   // The reply hit the token cap and extractJSON silently dropped the cut-off tail. Re-ask in
@@ -12467,7 +12485,7 @@ function VocabImportScreen({onBack,trackUsage,onSave,targetDeck,nativeLanguage,c
   useEffect(()=>()=>{cancelRef.current=true;},[]);
 
   const normalizeCard=(c)=>{
-    const wordType=["noun","verb","adjective"].includes(c?.wordType)?c.wordType:"noun";
+    const wordType=["noun","verb","adjective","other"].includes(c?.wordType)?c.wordType:"noun";
     const allowed=new Set(VOCAB_IMPORT_FIELDS[wordType]);
     const forms=Object.fromEntries(Object.entries(c?.forms||{}).filter(([k,v])=>v&&allowed.has(k)));
     return {
@@ -12523,7 +12541,12 @@ function VocabImportScreen({onBack,trackUsage,onSave,targetDeck,nativeLanguage,c
         batches.push({type:"images",images:chunk.map(p=>p.dataUrl),pages:chunk.map(p=>({source:p.source,page:p.page}))});
       }
       if(batches.length===0&&warns.length===0) throw new Error("Nothing readable found in the input.");
-      batches.splice(0,batches.length,...presplitListBatches(batches));
+      const nonEnglish=!!nativeLanguage&&!/^english$/i.test(nativeLanguage);
+      // A plain word list: remember how many words were given so we can say so if fewer cards come back.
+      const wordLines=new Set();
+      for(const p of pages.filter(p=>p.type==="text"&&isHeadwordList(p.text))) for(const l of p.text.split(/\n+/)){const t=l.trim(); if(t&&t!=="---PAGE---") wordLines.add(stripTashkeel(t).replace(/\s+/g,""));}
+      // Non-English meanings (e.g. Bengali) are much longer to write, so use smaller batches for them.
+      batches.splice(0,batches.length,...presplitListBatches(batches,nonEnglish?8:15));
 
       // 3) Generate per batch, accumulate + dedupe by base word
       const seen=new Map();
@@ -12553,6 +12576,9 @@ function VocabImportScreen({onBack,trackUsage,onSave,targetDeck,nativeLanguage,c
       }
       if(cancelRef.current) return;
       const found=[...seen.values()];
+      if(wordLines.size>=10&&found.length<wordLines.size*0.9){
+        warns.push({id:Math.random().toString(36).slice(2),message:`Your list has about ${wordLines.size} words but only ${found.length} cards came back — some were skipped (a weaker AI model, or an answer that was cut off). Retry any failed batches below, or pick a stronger model for "Vocab import" in Settings → AI models.`,batch:null});
+      }
       // Land on the preview stage even with zero results, as long as we have
       // SOMETHING to show — otherwise a fully-failed import just bounces back
       // to input with a single toast, discarding every other batch's error.
