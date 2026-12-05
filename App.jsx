@@ -10282,7 +10282,8 @@ function MasterReviewScreen({decks,cardStates,onBack,onSwipeCard,onUndoSwipe,onD
     startRef.current=Date.now();
   };
 
-  const resumeSession=(key=null)=>{
+  const resumeSession=(rawKey=null)=>{
+    const key=typeof rawKey==="string"?rawKey:null; // guard: an onClick={resumeSession} would pass the click event here
     const s=key?catSaved[key]:savedSession;
     if(!s) return;
     activeKey.current=key; if(key) setMode(key);
@@ -10851,7 +10852,7 @@ Return ONLY valid JSON: {"sentence":"...","translation":"...","imagePrompt":"...
         {/* Mode selection */}
         <div className="sec">Review Mode</div>
         {savedSession&&(
-          <button className="btn btn-primary" onClick={resumeSession} style={{width:"100%",padding:"14px",borderRadius:"var(--r)",fontSize:14,marginBottom:8}}>
+          <button className="btn btn-primary" onClick={()=>resumeSession()} style={{width:"100%",padding:"14px",borderRadius:"var(--r)",fontSize:14,marginBottom:8}}>
             <BookOpen size={15}/> Resume (Card {savedSession.idx+1}/{savedSession.cards.length}) · {savedSession.results.known}✓ {savedSession.results.weak}✗
           </button>
         )}
