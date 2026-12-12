@@ -3411,20 +3411,36 @@ Return ONLY valid JSON, no commentary: [{"i":0,"t":"translation","w":[{"a":"..",
   const timed=lines.some(l=>l.start!=null);
   const wordTiming=active>=0&&lines[active]&&bd[active]?.w?alignedWordTimes(lines[active],bd[active].w):null;
 
-  const addWord=(force=false)=>{
-    if(!sel||!deckId) return;
-    const isVerb=sel.pos==="verb";
-    const ar=sel.lemma||sel.ar;
-    if(!force){ const hit=findExistingWord(decks,cardStates||{},ar); if(hit){ setWatchDup(hit); return; } }
-    setWatchDup(null);
-    const card={id:`c${Date.now()}`,wordType:isVerb?"verb":"noun",english:(lk.status==="done"&&lk.data.meaning)||sel.en,arabicBase:ar,
-      forms:isVerb?{past:ar}:{singular:ar},status:"new",surface:sel.ar,
-      source:{text:sel.sentence||"",type:"video",name:title||vidMeta?.title||""},
-      watchContext:{sentence:sel.sentence,translation:sel.tr||"",videoId,t:sel.t??null}};
-    onAddToFlashcard(deckId,card);
-    giveXp((g,d)=>collectWord(g,sel.ar,d,{added:true}));
-    setAdded(true);
-    setTimeout(()=>{setSel(null);setAdded(false);},900);
+  const addingRef=useRef(false);
+  const [adding,setAdding]=useState(false);
+  // Adds the tapped word with its full lookup: nouns get singular + the most
+  // common plural; verbs get every conjugation + the usual preposition. If the
+  // lookup isn't back yet we wait for it; if it fails we save a draft that is
+  // marked "needs lookup" so it can be re-factored later.
+  const addWord=async(force=false)=>{
+    if(!sel||!deckId||addingRef.current) return;
+    addingRef.current=true;setAdding(true);
+    try{
+      let data=lk.status==="done"?lk.data:null;
+      if(!data){ try{ data=await lookupWord(sel.ar,sel.sentence||"",trackUsage); }catch{} }
+      const srcName=title||vidMeta?.title||"";
+      const watchContext={sentence:sel.sentence,translation:sel.tr||"",videoId,t:sel.t??null};
+      let card;
+      if(data){
+        card={...cardFromLookup(data,{surface:sel.ar,context:sel.sentence||"",sourceType:"video",sourceName:srcName}),id:`c${Date.now()}`,watchContext};
+        if(!card.english) card.english=sel.en||"";
+      }else{
+        const isVerb=sel.pos==="verb",ar=sel.lemma||sel.ar;
+        card={id:`c${Date.now()}`,wordType:isVerb?"verb":"noun",english:sel.en,arabicBase:ar,forms:isVerb?{past:ar}:{singular:ar},status:"new",surface:sel.ar,needsLookup:true,
+          source:{text:sel.sentence||"",type:"video",name:srcName},watchContext};
+      }
+      if(!force){ const hit=findExistingWord(decks,cardStates||{},card.arabicBase||sel.lemma||sel.ar); if(hit){ setWatchDup(hit); return; } }
+      setWatchDup(null);
+      onAddToFlashcard(deckId,card);
+      giveXp((g,d)=>collectWord(g,sel.ar,d,{added:true}));
+      setAdded(true);
+      setTimeout(()=>{setSel(null);setAdded(false);},900);
+    }finally{ addingRef.current=false;setAdding(false); }
   };
 
   const VideoCard=({v,onClick})=>(
@@ -3641,7 +3657,7 @@ Return ONLY valid JSON, no commentary: [{"i":0,"t":"translation","w":[{"a":"..",
                     <button className="btn" onClick={()=>setWatchDup(null)} style={{flex:1,background:"var(--surface)",color:"var(--text2)",padding:"9px"}}>Cancel</button>
                   </div>
                 </div>
-              ):<button className="btn btn-primary" onClick={()=>addWord()} disabled={added} style={{width:"100%",marginTop:10,padding:"13px",borderRadius:"var(--r)"}}>{added?"Added ✓":"Add to flashcards"}</button>}
+              ):<button className="btn btn-primary" onClick={()=>addWord()} disabled={added||adding} style={{width:"100%",marginTop:10,padding:"13px",borderRadius:"var(--r)"}}>{added?"Added ✓":adding?"Adding with conjugations…":"Add to flashcards"}</button>}
             </>):<div style={{fontSize:12.5,color:"var(--text3)",marginTop:12,textAlign:"center"}}>Create a vocabulary deck first to add words.</div>}
           </div>
         </div>
@@ -6465,13 +6481,21 @@ Return ONLY valid JSON: {"sourceLang":"...","translation":"...","note":"one shor
     } finally { setLoading(false); }
   };
 
-  const doAdd=()=>{
+  const doAdd=async()=>{
     if(!result||!targetDeck) return;
     const isArabicSource=result.sourceLang==="Arabic";
-    const card={id:`c${Date.now()}`,wordType:"noun",
-      english:isArabicSource?result.translation:input.trim(),
-      arabicBase:isArabicSource?input.trim():result.translation,
-      forms:{singular:isArabicSource?input.trim():result.translation},status:"new"};
+    const arabic=(isArabicSource?input.trim():result.translation).trim();
+    const english=isArabicSource?result.translation:input.trim();
+    let card={id:`c${Date.now()}`,wordType:"noun",english,arabicBase:arabic,forms:{singular:arabic},status:"new"};
+    // A single Arabic word gets the full treatment (noun: singular + one plural;
+    // verb: every conjugation + preposition). Phrases and sentences stay as typed.
+    if(!/\s/.test(arabic)){
+      try{
+        const data=await lookupWord(arabic,"",trackUsage);
+        card={...cardFromLookup(data,{surface:arabic,sourceType:"translate"}),id:card.id};
+        if(!card.english) card.english=english;
+      }catch{ card.needsLookup=true; }
+    }
     onAddToFlashcard(targetDeck,card);
     setAdded(true);
     setTimeout(()=>setAddOpen(false),1000);
