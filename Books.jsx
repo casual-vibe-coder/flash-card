@@ -3,16 +3,19 @@
 // All cloud access goes through a `store` object so the screens can be previewed/tested without Firebase.
 import React, {useState, useEffect, useRef, useMemo, useCallback} from "react";
 import {ArrowLeft, Plus, X, BookOpen, Trash2, Check, RefreshCw, ChevronRight, ZoomIn, ZoomOut, Upload, Heart, FileText, Pencil, Highlighter, Eraser, Type, Undo2, Redo2, Hand} from "lucide-react";
-import {ref as sRef, uploadBytes, uploadString, getDownloadURL, getBytes, deleteObject} from "firebase/storage";
-import {storage} from "./firebase.js";
+import {ref as sRef, uploadBytes, uploadString, getDownloadURL, deleteObject} from "firebase/storage";
+import {storage, auth} from "./firebase.js";
 import {analyzePage, hitTest, cropRect, emptyNotes, normalizeNotes, strokePath, eraseAt, noteId, notesEmpty, PEN_COLORS, HL_COLORS, PEN_SIZES, HL_SIZES, TEXT_SIZES, FONTS, emptyLibrary, normalizeLibrary, addBook, updateBook, removeBook, booksByShelf, newBookId, STATUSES, STATUS_LABEL} from "./books.js";
 
 const lsGet = (k, d) => { try { return localStorage.getItem(k) || d; } catch { return d; } };
 const friendly = e => e?.code === "storage/unauthorized" ? "Firebase refused access to your books folder (storage/unauthorized). Make sure you are signed in to your own account, then tap Retry." : `${e?.message || "Something went wrong"}${e?.code ? " (" + e.code + ")" : ""}`;
 const PAGE_WIDTH = 1100; // stored page images are this wide (sharp enough to read vowel marks, small enough to load fast)
 
+const diag = () => `signed in: ${auth?.currentUser ? "yes" : "NO"} · online: ${typeof navigator !== "undefined" && navigator.onLine === false ? "NO" : "yes"}`;
 const withTimeout = (p, ms, what) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(what + " is taking too long. Check your connection and tap Retry.")), ms))]);
-const readJson = async r => JSON.parse(new TextDecoder().decode(await getBytes(r))); // signed-in SDK read, no plain web request
+// Read a JSON file via its signed download link, then a plain fetch. (The SDK's own getBytes read is answered with HTTP 503 on this project, and
+// a fetch with cache:"no-store" is refused by CORS, so neither is used.) A throwaway query value keeps the browser from showing a stale copy.
+const readJson = async r => { const u = await getDownloadURL(r); const res = await fetch(u + (u.includes("?") ? "&" : "?") + "_=" + Date.now()); if (!res.ok) throw Object.assign(new Error("Could not read " + r.name + " (HTTP " + res.status + ")"), {code: res.status === 404 ? "storage/object-not-found" : "http/" + res.status}); return res.json(); };
 
 // ─────────────────────────────── cloud store ───────────────────────────────
 export function makeBooksStore(uid) {
@@ -237,6 +240,7 @@ export function BooksScreen({store, onBack, onOpen}) {
           <div style={{fontSize: 34}}>📚</div>
           <div style={{fontWeight: 700, fontSize: 17}}>Couldn't open your books</div>
           <div role="alert" style={{fontSize: 13, color: "var(--weak)", background: "var(--weak-bg)", padding: "10px 14px", borderRadius: "var(--rs)", lineHeight: 1.5, wordBreak: "break-word", maxWidth: 340}}>{err}</div>
+          <div style={{fontSize: 11.5, color: "var(--text3)"}}>{diag()}</div>
           <button className="btn btn-primary" style={{padding: "12px 28px", borderRadius: 100, fontSize: 14}} onClick={() => setTries(t => t + 1)}><RefreshCw size={14}/> Retry</button>
         </> : <>
           <RefreshCw size={30} className="spin" color="var(--accent)"/>

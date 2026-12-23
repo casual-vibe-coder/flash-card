@@ -18,3 +18,5 @@ export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 export const db = getFirestore(app);
 export const storage = getStorage(app);
+// Fail fast: by default the SDK silently retries a failing request for up to 2 minutes, which looks like a frozen screen.
+storage.maxOperationRetryTime = 15000;
