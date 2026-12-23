@@ -1,0 +1,445 @@
+// Books: upload a PDF (or page photos) → readable pages stored in your Firebase Storage → tap any word to look it up.
+// Screens: BooksScreen (shelf, upload, status lists, wishlist) and BookReader (page viewer + tap-to-read).
+// All cloud access goes through a `store` object so the screens can be previewed/tested without Firebase.
+import React, {useState, useEffect, useRef, useMemo, useCallback} from "react";
+import {ArrowLeft, Plus, X, BookOpen, Trash2, Check, RefreshCw, ChevronRight, ZoomIn, ZoomOut, Upload, Heart, FileText, Pencil, Highlighter, Eraser, Type, Undo2, Redo2, Hand} from "lucide-react";
+import {ref as sRef, uploadBytes, uploadString, getDownloadURL, deleteObject} from "firebase/storage";
+import {storage} from "./firebase.js";
+import {analyzePage, hitTest, cropRect, emptyNotes, normalizeNotes, strokePath, eraseAt, noteId, notesEmpty, PEN_COLORS, HL_COLORS, PEN_SIZES, HL_SIZES, TEXT_SIZES, FONTS, emptyLibrary, normalizeLibrary, addBook, updateBook, removeBook, booksByShelf, newBookId, STATUSES, STATUS_LABEL} from "./books.js";
+
+const lsGet = (k, d) => { try { return localStorage.getItem(k) || d; } catch { return d; } };
+const friendly = e => e?.code === "storage/unauthorized" ? "Books can't be saved yet: your Firebase Storage rules need the new Books rule (deploy storage.rules)." : (e?.message || "Something went wrong");
+const PAGE_WIDTH = 1100; // stored page images are this wide (sharp enough to read vowel marks, small enough to load fast)
+
+// ─────────────────────────────── cloud store ───────────────────────────────
+export function makeBooksStore(uid) {
+  const base = `users/${uid}/books`;
+  let lib = null; const urlCache = new Map(); const notesCache = new Map();
+  const store = {
+    async load(force = false) {
+      if (lib && !force) return lib;
+      try {
+        const url = await getDownloadURL(sRef(storage, `${base}/library.json`));
+        const res = await fetch(url, {cache: "no-store"});
+        lib = normalizeLibrary(res.ok ? await res.json() : null);
+      } catch (e) {
+        if (e?.code === "storage/object-not-found") lib = emptyLibrary();
+        else throw e;
+      }
+      return lib;
+    },
+    async save(next) {
+      lib = next;
+      await uploadString(sRef(storage, `${base}/library.json`), JSON.stringify(next), "raw", {contentType: "application/json"});
+      return lib;
+    },
+    cached() { return lib; },
+    async patchBook(id, patch) { const cur = await store.load(); return store.save(updateBook(cur, id, patch)); },
+    async putPage(id, n, blob) {
+      await uploadBytes(sRef(storage, `${base}/${id}/p${n}.jpg`), blob, {contentType: "image/jpeg", cacheControl: "private,max-age=31536000"});
+    },
+    async pageUrl(id, n) {
+      const k = `${id}/${n}`; if (urlCache.has(k)) return urlCache.get(k);
+      const u = await getDownloadURL(sRef(storage, `${base}/${id}/p${n}.jpg`)); urlCache.set(k, u); return u;
+    },
+    async getNotes(id, n) {
+      const k = `${id}/${n}`; if (notesCache.has(k)) return notesCache.get(k);
+      let v = emptyNotes();
+      try { const u = await getDownloadURL(sRef(storage, `${base}/${id}/n${n}.json`)); const r = await fetch(u, {cache: "no-store"}); if (r.ok) v = normalizeNotes(await r.json()); }
+      catch (e) { if (e?.code !== "storage/object-not-found") throw e; }
+      notesCache.set(k, v); return v;
+    },
+    async putNotes(id, n, notes) {
+      notesCache.set(`${id}/${n}`, notes);
+      await uploadString(sRef(storage, `${base}/${id}/n${n}.json`), JSON.stringify(notes), "raw", {contentType: "application/json"});
+    },
+    async removeFiles(id, count) {
+      for (let n = 1; n <= count; n++) { try { await deleteObject(sRef(storage, `${base}/${id}/p${n}.jpg`)); } catch {} try { await deleteObject(sRef(storage, `${base}/${id}/n${n}.json`)); } catch {} }
+    },
+  };
+  return store;
+}
+
+// ─────────────────────────────── PDF / photos → page images ───────────────────────────────
+async function canvasToJpeg(canvas) { return new Promise(r => canvas.toBlob(r, "image/jpeg", 0.82)); }
+// Reads a PDF (or several photos) and hands each page to `onPage(n, blob, w, h)`. Reports progress as (done,total).
+export async function filesToPages(files, {onPage, onProgress, shouldStop}) {
+  const list = [...files];
+  const pdf = list.find(f => /pdf$/i.test(f.type) || /\.pdf$/i.test(f.name));
+  if (pdf) {
+    const pdfjs = await import("pdfjs-dist");
+    pdfjs.GlobalWorkerOptions.workerSrc = (await import("pdfjs-dist/build/pdf.worker.min.mjs?url")).default;
+    const url = URL.createObjectURL(pdf);
+    try {
+      const doc = await pdfjs.getDocument({url}).promise;
+      const total = doc.numPages; let first = null;
+      for (let n = 1; n <= total; n++) {
+        if (shouldStop?.()) throw new Error("cancelled");
+        const page = await doc.getPage(n);
+        const v1 = page.getViewport({scale: 1}); const scale = Math.min(3, PAGE_WIDTH / v1.width); const vp = page.getViewport({scale});
+        const canvas = document.createElement("canvas"); canvas.width = Math.round(vp.width); canvas.height = Math.round(vp.height);
+        await page.render({canvasContext: canvas.getContext("2d"), viewport: vp}).promise;
+        const blob = await canvasToJpeg(canvas); page.cleanup();
+        if (!first) first = {w: canvas.width, h: canvas.height};
+        await onPage(n, blob, canvas.width, canvas.height); onProgress?.(n, total);
+      }
+      return {pageCount: total, pageW: first?.w || 0, pageH: first?.h || 0};
+    } finally { URL.revokeObjectURL(url); }
+  }
+  const imgs = list.filter(f => /^image\//.test(f.type)).sort((a, b) => a.name.localeCompare(b.name, undefined, {numeric: true}));
+  if (!imgs.length) throw new Error("Choose a PDF, or photos of the pages.");
+  let first = null;
+  for (let i = 0; i < imgs.length; i++) {
+    if (shouldStop?.()) throw new Error("cancelled");
+    const bmp = await createImageBitmap(imgs[i]); const scale = PAGE_WIDTH / bmp.width;
+    const canvas = document.createElement("canvas"); canvas.width = PAGE_WIDTH; canvas.height = Math.round(bmp.height * scale);
+    canvas.getContext("2d").drawImage(bmp, 0, 0, canvas.width, canvas.height); bmp.close?.();
+    const blob = await canvasToJpeg(canvas); if (!first) first = {w: canvas.width, h: canvas.height};
+    await onPage(i + 1, blob, canvas.width, canvas.height); onProgress?.(i + 1, imgs.length);
+  }
+  return {pageCount: imgs.length, pageW: first.w, pageH: first.h};
+}
+
+const BK_CSS = `
+.bk-wrap{min-height:100dvh;display:flex;flex-direction:column;background:var(--bg)}
+.bk-head{display:flex;align-items:center;gap:10px;padding:14px 16px 8px}
+.bk-head h1{font-size:22px;font-weight:700;margin:0;flex:1;letter-spacing:-.01em}
+.bk-tabs{display:flex;gap:6px;padding:4px 16px 10px;overflow-x:auto}
+.bk-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:14px;padding:6px 16px 90px}
+.bk-card{background:var(--surface);border:1.5px solid var(--border);border-radius:var(--r);overflow:hidden;cursor:pointer;display:flex;flex-direction:column;box-shadow:var(--shadow-sm,0 2px 8px rgba(0,0,0,.06));text-align:left;padding:0;color:var(--text)}
+.bk-cover{aspect-ratio:3/4;background:var(--surface2);display:flex;align-items:center;justify-content:center;overflow:hidden;position:relative}
+.bk-cover img{width:100%;height:100%;object-fit:cover;object-position:top}
+.bk-meta{padding:9px 11px 11px;display:flex;flex-direction:column;gap:6px}
+.bk-title{font-size:13.5px;font-weight:600;line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.bk-bar{height:5px;border-radius:5px;background:var(--surface2);overflow:hidden}.bk-bar>i{display:block;height:100%;background:var(--accent)}
+.bk-empty{padding:44px 24px;text-align:center;color:var(--text2);font-size:14px;line-height:1.7}
+.bk-fab{position:fixed;right:18px;bottom:calc(20px + env(safe-area-inset-bottom,0px));z-index:40;display:flex;align-items:center;gap:7px;border:none;border-radius:100px;padding:13px 18px;background:var(--accent);color:#fff;font-weight:600;font-size:14px;box-shadow:0 8px 22px rgba(155,58,12,.35);cursor:pointer}
+.bk-reader{position:fixed;inset:0;z-index:60;background:#14110f;display:flex;flex-direction:column;color:#fff}
+.bk-rtop,.bk-rbot{display:flex;align-items:center;gap:8px;padding:8px 10px;background:rgba(20,17,15,.96);flex-shrink:0}
+.bk-rtop{padding-top:calc(8px + env(safe-area-inset-top,0px))}.bk-rbot{padding-bottom:calc(10px + env(safe-area-inset-bottom,0px));justify-content:center}
+.bk-rbtn{border:none;border-radius:100px;background:rgba(255,255,255,.12);color:#fff;min-width:38px;height:38px;padding:0 12px;display:flex;align-items:center;justify-content:center;gap:5px;font-size:13px;font-weight:600;cursor:pointer}
+.bk-rbtn:disabled{opacity:.35}
+.bk-scroll{flex:1;overflow:auto;-webkit-overflow-scrolling:touch;background:#2a2521;position:relative}
+.bk-page{position:relative;margin:0 auto;line-height:0;background:#fff}
+.bk-page img{width:100%;height:auto;display:block;user-select:none;-webkit-user-drag:none}
+.bk-hl{position:absolute;border-radius:5px;background:rgba(255,196,0,.38);outline:2px solid rgba(255,150,0,.95);pointer-events:none;transition:all .12s}
+.bk-rbtn.on{background:#ffb300;color:#000}
+.bk-ink{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.bk-draw{position:absolute;inset:0;touch-action:none;cursor:crosshair;z-index:3}
+.bk-txt{position:absolute;line-height:1.3;white-space:pre-wrap;word-break:break-word;pointer-events:none;z-index:2;margin:0;padding:0}
+.bk-txt.act{pointer-events:auto;cursor:move;outline:1px dashed rgba(0,120,255,.55);z-index:4}
+textarea.bk-txt.edit{pointer-events:auto;z-index:5;background:rgba(255,255,255,.75);border:1px dashed #0a84ff;outline:none;resize:none;overflow:hidden;line-height:1.3;border-radius:3px}
+.bk-dock{background:rgba(20,17,15,.98);flex-shrink:0;padding:8px 10px 4px;border-top:1px solid rgba(255,255,255,.1)}
+.bk-row{display:flex;align-items:center;gap:6px;margin-bottom:6px}
+.bk-row.opts{overflow-x:auto;scrollbar-width:none}
+.bk-tool{border:none;border-radius:12px;background:rgba(255,255,255,.1);color:#fff;flex:1;min-width:0;height:46px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;font-size:10px;font-weight:600;cursor:pointer;flex-shrink:0}
+.bk-tool.on{background:#ffb300;color:#000}.bk-tool.sm{min-width:40px}.bk-tool:disabled{opacity:.3}
+.bk-tool.done{flex-direction:row;gap:4px;padding:0 12px;font-size:13px;background:#2e7d32}
+.bk-sw{width:30px;height:30px;border-radius:50%;border:2px solid rgba(255,255,255,.35);cursor:pointer;flex-shrink:0;padding:0}.bk-sw.on{border-color:#fff;box-shadow:0 0 0 2px #ffb300}
+.bk-font{border:1px solid rgba(255,255,255,.3);background:transparent;color:#fff;border-radius:100px;padding:5px 11px;font-size:13px;cursor:pointer;flex-shrink:0}.bk-font.on{background:#fff;color:#000}
+.bk-sz{width:34px;height:34px;border-radius:50%;border:none;background:rgba(255,255,255,.1);display:flex;align-items:center;justify-content:center;cursor:pointer;flex-shrink:0}.bk-sz.on{background:#ffb300}
+.bk-sz i{display:block;border-radius:50%;background:#fff}.bk-sz.on i{background:#000}
+.bk-save{font-size:11px;color:rgba(255,255,255,.55);text-align:center;padding-bottom:2px}
+.bk-toast{position:absolute;left:50%;bottom:18px;transform:translateX(-50%);background:rgba(0,0,0,.82);color:#fff;font-size:13px;padding:9px 14px;border-radius:100px;pointer-events:none;line-height:1.3;max-width:88%;text-align:center}
+`;
+
+// ─────────────────────────────── shelf ───────────────────────────────
+function Cover({store, book}) {
+  const [url, setUrl] = useState(null);
+  useEffect(() => { let off = false; if (book.pageCount && !book.uploading) store.pageUrl(book.id, 1).then(u => { if (!off) setUrl(u); }).catch(() => {}); return () => { off = true; }; }, [book.id, book.pageCount, book.uploading]);
+  return <div className="bk-cover">{url ? <img src={url} alt="" loading="lazy"/> : <BookOpen size={30} color="var(--text3)"/>}</div>;
+}
+
+export function BooksScreen({store, onBack, onOpen}) {
+  const [lib, setLib] = useState(null);
+  const [err, setErr] = useState("");
+  const [shelf, setShelf] = useState("all");
+  const [sheet, setSheet] = useState(null);      // {files,title,status,wishId?} while choosing/uploading
+  const [prog, setProg] = useState(null);        // {done,total,title}
+  const [wish, setWish] = useState(null);        // wishlist form
+  const [confirmDel, setConfirmDel] = useState(null);
+  const fileRef = useRef(null); const stopRef = useRef(false);
+  useEffect(() => { let off = false; store.load().then(l => { if (!off) setLib(l); }).catch(e => { if (!off) setErr(friendly(e)); }); return () => { off = true; }; }, [store]);
+  const commit = async next => { setLib(next); try { await store.save(next); } catch (e) { setErr(friendly(e)); } };
+
+  const pick = files => { if (!files?.length) return; const f = files[0]; setSheet({files: [...files], title: (f.name || "Book").replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim() || "Book", status: "toread"}); };
+  const startUpload = async () => {
+    const s = sheet; if (!s) return; setSheet(null); stopRef.current = false; setErr("");
+    const id = newBookId(); let cur = addBook(lib, {id, title: s.title.trim() || "Book", status: s.status, uploading: true}); await commit(cur);
+    setProg({done: 0, total: 0, title: s.title});
+    try {
+      const info = await filesToPages(s.files, {shouldStop: () => stopRef.current, onPage: (n, blob) => store.putPage(id, n, blob), onProgress: (done, total) => setProg(p => ({...p, done, total}))});
+      cur = updateBook(cur, id, {...info, uploading: false}); if (s.wishId) cur = removeBook(cur, s.wishId); await commit(cur);
+    } catch (e) {
+      cur = removeBook(cur, id); await commit(cur);
+      if (e?.message !== "cancelled") setErr(friendly(e));
+    } finally { setProg(null); }
+  };
+  const del = async b => { setConfirmDel(null); const next = removeBook(lib, b.id); await commit(next); if (b.kind !== "wish") store.removeFiles(b.id, b.pageCount); };
+  const cycle = b => { const i = STATUSES.indexOf(b.status); commit(updateBook(lib, b.id, {status: STATUSES[(i + 1) % STATUSES.length]})); };
+  const saveWish = async () => { if (!wish?.title.trim()) return; const next = addBook(lib, {id: newBookId(), kind: "wish", title: wish.title.trim(), author: wish.author, note: wish.note}); setWish(null); await commit(next); };
+
+  const tabs = [["all", "All"], ...STATUSES.map(s => [s, STATUS_LABEL[s]]), ["wishlist", "Wishlist"]];
+  const shown = !lib ? [] : shelf === "all" ? lib.books.filter(b => b.kind !== "wish") : booksByShelf(lib, shelf);
+  const count = k => !lib ? 0 : k === "all" ? lib.books.filter(b => b.kind !== "wish").length : booksByShelf(lib, k).length;
+  return (
+    <div className="bk-wrap"><style>{BK_CSS}</style>
+      <div className="bk-head">
+        <button className="btn btn-ghost" onClick={onBack} aria-label="Back" style={{width:36,height:36}}><ArrowLeft size={16}/></button>
+        <h1>My Books</h1>
+      </div>
+      <div className="bk-tabs">{tabs.map(([k, l]) => <button key={k} className="chip" onClick={() => setShelf(k)} style={shelf === k ? {background: "var(--accent)", color: "#fff", borderColor: "var(--accent)"} : {}}>{l}{lib ? ` · ${count(k)}` : ""}</button>)}</div>
+      {err && <div role="alert" style={{margin: "0 16px 8px", padding: "9px 12px", borderRadius: "var(--rs)", background: "var(--weak-bg)", color: "var(--weak)", fontSize: 13}}>{err}</div>}
+      {!lib && !err ? <div style={{display: "flex", justifyContent: "center", padding: 40}}><RefreshCw size={20} className="spin" color="var(--accent)"/></div>
+        : shelf === "wishlist" ? (
+          <div style={{padding: "4px 16px 90px"}}>
+            {shown.length === 0 && <div className="bk-empty">Books you want to get, read or find. Add the title, author and where to find it.</div>}
+            {shown.map(b => (
+              <div key={b.id} style={{background: "var(--surface)", border: "1.5px solid var(--border)", borderRadius: "var(--r)", padding: "12px 14px", marginBottom: 10}}>
+                <div style={{display: "flex", gap: 8, alignItems: "flex-start"}}>
+                  <Heart size={16} color="var(--accent)" style={{marginTop: 3, flexShrink: 0}}/>
+                  <div style={{flex: 1}}><div style={{fontWeight: 600, fontSize: 14.5}}>{b.title}</div>
+                    {b.author && <div style={{fontSize: 12.5, color: "var(--text2)"}}>{b.author}</div>}
+                    {b.note && <div style={{fontSize: 12.5, color: "var(--text3)", marginTop: 4, whiteSpace: "pre-wrap"}}>{/^https?:\/\//.test(b.note) ? <a href={b.note} target="_blank" rel="noreferrer" style={{color: "var(--accent)"}}>{b.note}</a> : b.note}</div>}</div>
+                </div>
+                <div style={{display: "flex", gap: 8, marginTop: 10}}>
+                  <button className="btn" style={{flex: 1, background: "var(--surface2)", color: "var(--text)", padding: "9px", borderRadius: "var(--rs)", fontSize: 13}} onClick={() => { const f = fileRef.current; f.dataset.wish = b.id; f.click(); }}><Upload size={13}/> I have it, upload</button>
+                  {confirmDel === b.id ? <button className="btn" style={{background: "var(--weak)", color: "#fff", padding: "9px 12px", borderRadius: "var(--rs)", fontSize: 13}} onClick={() => del(b)}>Remove?</button>
+                    : <button className="btn btn-ghost" aria-label="Remove" onClick={() => setConfirmDel(b.id)} style={{width: 36, height: 36}}><Trash2 size={14}/></button>}
+                </div>
+              </div>))}
+          </div>)
+        : shown.length === 0 ? <div className="bk-empty">{shelf === "all" ? <>No books yet.<br/>Tap <b>Add a book</b> and choose a PDF, or photos of the pages. It becomes a book you can tap words in.</> : `Nothing in “${STATUS_LABEL[shelf]}” yet.`}</div>
+        : <div className="bk-grid">{shown.map(b => (
+            <div key={b.id} className="bk-card" role="button" tabIndex={0} onClick={() => !b.uploading && onOpen(b.id)} onKeyDown={e => { if (e.key === "Enter" && !b.uploading) onOpen(b.id); }}>
+              <Cover store={store} book={b}/>
+              <div className="bk-meta">
+                <div className="bk-title">{b.title}</div>
+                {b.pageCount > 0 && <><div className="bk-bar"><i style={{width: `${Math.min(100, Math.round((b.lastPage / b.pageCount) * 100))}%`}}/></div><div style={{fontSize: 11.5, color: "var(--text3)"}}>page {b.lastPage} of {b.pageCount}</div></>}
+                <div style={{display: "flex", gap: 6, alignItems: "center"}}>
+                  <button className="chip" style={{minHeight: 26, padding: "3px 10px", fontSize: 11.5}} onClick={e => { e.stopPropagation(); cycle(b); }} title="Tap to change">{STATUS_LABEL[b.status]}</button>
+                  <span style={{flex: 1}}/>
+                  {confirmDel === b.id ? <button className="chip" style={{minHeight: 26, padding: "3px 10px", fontSize: 11.5, background: "var(--weak)", color: "#fff", borderColor: "var(--weak)"}} onClick={e => { e.stopPropagation(); del(b); }}>Delete?</button>
+                    : <button className="btn btn-ghost" aria-label="Delete book" onClick={e => { e.stopPropagation(); setConfirmDel(b.id); }} style={{width: 28, height: 28}}><Trash2 size={12}/></button>}
+                </div>
+              </div>
+            </div>))}</div>}
+      <input ref={fileRef} type="file" accept=".pdf,application/pdf,image/*" multiple hidden onChange={e => { const f = e.target.files; const wid = e.target.dataset.wish; e.target.dataset.wish = ""; if (f?.length) { pick(f); if (wid) setSheet(s => s && {...s, wishId: wid, title: lib.books.find(b => b.id === wid)?.title || s.title}); } e.target.value = ""; }}/>
+      {shelf === "wishlist"
+        ? <button className="bk-fab" onClick={() => setWish({title: "", author: "", note: ""})}><Plus size={16}/> Add to wishlist</button>
+        : <button className="bk-fab" onClick={() => fileRef.current?.click()}><Plus size={16}/> Add a book</button>}
+      {sheet && (
+        <div className="overlay" onClick={e => { if (e.target === e.currentTarget) setSheet(null); }}><div className="drawer" style={{display: "flex", flexDirection: "column", gap: 12}}>
+          <div style={{fontWeight: 700, fontSize: 17}}>Add a book</div>
+          <div style={{fontSize: 12.5, color: "var(--text3)", display: "flex", gap: 6, alignItems: "center"}}><FileText size={13}/> {sheet.files.length === 1 ? sheet.files[0].name : `${sheet.files.length} photos`}</div>
+          <input className="input" value={sheet.title} onChange={e => setSheet({...sheet, title: e.target.value})} placeholder="Title"/>
+          <div className="seg">{STATUSES.map(s => <button key={s} className={`seg-opt${sheet.status === s ? " on" : ""}`} onClick={() => setSheet({...sheet, status: s})}>{STATUS_LABEL[s]}</button>)}</div>
+          <div style={{fontSize: 12, color: "var(--text3)", lineHeight: 1.55}}>Each page is saved as a picture in your own account, so it works on your phone and computer. A long book takes a few minutes. Keep this screen open until it finishes.</div>
+          <button className="btn btn-primary" style={{padding: 13, borderRadius: "var(--rs)", fontSize: 14}} onClick={startUpload}>Add book</button>
+        </div></div>)}
+      {wish && (
+        <div className="overlay" onClick={e => { if (e.target === e.currentTarget) setWish(null); }}><div className="drawer" style={{display: "flex", flexDirection: "column", gap: 10}}>
+          <div style={{fontWeight: 700, fontSize: 17}}>Add to wishlist</div>
+          <input className="input" autoFocus placeholder="Title" value={wish.title} onChange={e => setWish({...wish, title: e.target.value})}/>
+          <input className="input" placeholder="Author (optional)" value={wish.author} onChange={e => setWish({...wish, author: e.target.value})}/>
+          <input className="input" placeholder="Link or note: where to get it (optional)" value={wish.note} onChange={e => setWish({...wish, note: e.target.value})}/>
+          <button className="btn btn-primary" disabled={!wish.title.trim()} style={{padding: 13, borderRadius: "var(--rs)", fontSize: 14}} onClick={saveWish}>Save</button>
+        </div></div>)}
+      {prog && (
+        <div className="overlay" style={{alignItems: "center"}}><div className="drawer" style={{borderRadius: 22, maxWidth: 360, textAlign: "center", display: "flex", flexDirection: "column", gap: 12}}>
+          <RefreshCw size={22} className="spin" color="var(--accent)" style={{margin: "0 auto"}}/>
+          <div style={{fontWeight: 600}}>Preparing “{prog.title}”</div>
+          <div className="bk-bar"><i style={{width: `${prog.total ? Math.round((prog.done / prog.total) * 100) : 4}%`}}/></div>
+          <div style={{fontSize: 13, color: "var(--text2)"}}>{prog.total ? `Page ${prog.done} of ${prog.total}` : "Opening the file…"}</div>
+          <button className="btn" style={{background: "var(--surface2)", color: "var(--text2)", padding: 10, borderRadius: "var(--rs)"}} onClick={() => { stopRef.current = true; }}>Cancel</button>
+        </div></div>)}
+    </div>
+  );
+}
+
+// ─────────────────────────────── reader ───────────────────────────────
+// readWord({image}) → Promise<{word,line}> asks the AI which word is under the red box.
+// renderWordPopup({word,line},close) → the app's normal word pop-up.
+export function BookReader({store, book, onBack, readWord, renderWordPopup, onDictionary}) {
+  const [page, setPage] = useState(Math.min(Math.max(1, book.lastPage || 1), book.pageCount || 1));
+  const [url, setUrl] = useState(null);
+  const [zoom, setZoom] = useState(1);
+  const [lines, setLines] = useState(null);
+  const [hl, setHl] = useState(null);         // highlighted word box in page pixels
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  const [popup, setPopup] = useState(null);
+  const [jump, setJump] = useState(null);
+  // annotation
+  const [mark, setMark] = useState(false);
+  const [tool, setTool] = useState(() => lsGet("bk.tool", "pen"));
+  const [penC, setPenC] = useState(() => lsGet("bk.penC", PEN_COLORS[1]));
+  const [hlC, setHlC] = useState(() => lsGet("bk.hlC", HL_COLORS[0]));
+  const [sizeI, setSizeI] = useState(() => +lsGet("bk.sizeI", 1));
+  const [font, setFont] = useState(() => lsGet("bk.font", "sans"));
+  const [notes, setNotesState] = useState(emptyNotes());
+  const [live, setLiveState] = useState(null);       // stroke being drawn
+  const liveRef = useRef(null); const setLive = v => { liveRef.current = v; setLiveState(v); };
+  const [editing, setEditing] = useState(null); // text note being typed
+  const [saveSt, setSaveSt] = useState("");
+  const [undoN, setUndoN] = useState(0); const [redoN, setRedoN] = useState(0);
+  const notesRef = useRef(notes); const notesPage = useRef(0); const dirty = useRef(false); const hist = useRef({u: [], r: []}); const noteT = useRef(null);
+  const ptrs = useRef(new Map()); const gest = useRef(null); const pageEl = useRef(null); const [pw, setPw] = useState(600);
+  const imgRef = useRef(null); const cache = useRef(new Map()); const down = useRef(null); const saveT = useRef(null); const msgT = useRef(null);
+  const total = book.pageCount || 1;
+  const flash = m => { setMsg(m); clearTimeout(msgT.current); msgT.current = setTimeout(() => setMsg(""), 2600); };
+
+  useEffect(() => { let off = false; setUrl(null); setLines(null); setHl(null);
+    store.pageUrl(book.id, page).then(u => { if (!off) setUrl(u); }).catch(() => flash("Could not load this page"));
+    if (page < total) store.pageUrl(book.id, page + 1).then(u => { const i = new Image(); i.src = u; }).catch(() => {});
+    clearTimeout(saveT.current); saveT.current = setTimeout(() => store.patchBook(book.id, {lastPage: page}).catch(() => {}), 1200);
+    return () => { off = true; }; }, [page]);
+  useEffect(() => () => clearTimeout(saveT.current), []);
+  const setNotes = n => { notesRef.current = n; setNotesState(n); };
+  const flushNotes = async () => {
+    clearTimeout(noteT.current); if (!dirty.current || !notesPage.current) return; dirty.current = false;
+    const n = notesPage.current, data = notesRef.current; setSaveSt("saving");
+    try { await store.putNotes(book.id, n, data); setSaveSt("saved"); setTimeout(() => setSaveSt(x => x === "saved" ? "" : x), 1600); }
+    catch (e) { dirty.current = true; setSaveSt("error"); flash(friendly(e)); }
+  };
+  const changed = n => { setNotes(n); dirty.current = true; setSaveSt("saving"); clearTimeout(noteT.current); noteT.current = setTimeout(flushNotes, 700); };
+  const commit = n => { hist.current.u.push(notesRef.current); if (hist.current.u.length > 60) hist.current.u.shift(); hist.current.r = []; setUndoN(hist.current.u.length); setRedoN(0); changed(n); };
+  const undo = () => { const h = hist.current; if (!h.u.length) return; h.r.push(notesRef.current); changed(h.u.pop()); setUndoN(h.u.length); setRedoN(h.r.length); };
+  const redo = () => { const h = hist.current; if (!h.r.length) return; h.u.push(notesRef.current); changed(h.r.pop()); setUndoN(h.u.length); setRedoN(h.r.length); };
+  useEffect(() => { let off = false; flushNotes(); notesPage.current = 0; setNotes(emptyNotes()); hist.current = {u: [], r: []}; setUndoN(0); setRedoN(0); setEditing(null); setLive(null);
+    store.getNotes(book.id, page).then(n => { if (off) return; notesPage.current = page; setNotes(n); }).catch(() => { if (!off) { notesPage.current = page; } });
+    return () => { off = true; }; }, [page]);
+  useEffect(() => () => { flushNotes(); }, []);
+  useEffect(() => { try { localStorage.setItem("bk.tool", tool); localStorage.setItem("bk.penC", penC); localStorage.setItem("bk.hlC", hlC); localStorage.setItem("bk.sizeI", String(sizeI)); localStorage.setItem("bk.font", font); } catch {} }, [tool, penC, hlC, sizeI, font]);
+  useEffect(() => { const el = pageEl.current; if (!el || typeof ResizeObserver === "undefined") return; const ro = new ResizeObserver(() => setPw(el.clientWidth || 600)); ro.observe(el); setPw(el.clientWidth || 600); return () => ro.disconnect(); }, [url]);
+  useEffect(() => { const h = e => { if (popup || jump !== null || editing || mark) return; if (e.key === "ArrowRight" || e.key === "PageDown") go(1); if (e.key === "ArrowLeft" || e.key === "PageUp") go(-1); if (e.key === "Escape") onBack(); }; window.addEventListener("keydown", h); return () => window.removeEventListener("keydown", h); }, [popup, jump, page, editing, mark]);
+  const go = d => setPage(p => Math.min(total, Math.max(1, p + d)));
+
+  const onLoad = () => { // measure the page once it is on screen
+    const img = imgRef.current; if (!img) return;
+    try { const c = document.createElement("canvas"); c.width = img.naturalWidth; c.height = img.naturalHeight; const x = c.getContext("2d", {willReadFrequently: true}); x.drawImage(img, 0, 0);
+      setLines(analyzePage(x.getImageData(0, 0, c.width, c.height).data, c.width, c.height)); } catch { setLines([]); flash("This page could not be measured for tapping"); }
+  };
+  const tapAt = async (clientX, clientY) => {
+    const img = imgRef.current; if (!img || !lines || busy) return;
+    const r = img.getBoundingClientRect(); const sx = img.naturalWidth / r.width;
+    const hit = hitTest(lines, (clientX - r.left) * sx, (clientY - r.top) * sx);
+    if (!hit) { setHl(null); flash("No text there. Tap on a word."); return; }
+    setHl(hit.word && {x0: hit.word.x0, x1: hit.word.x1, y0: hit.line.y0, y1: hit.line.y1});
+    const key = `${page}:${hit.li}:${hit.wi}`;
+    if (cache.current.has(key)) { setPopup(cache.current.get(key)); return; }
+    setBusy(true);
+    try {
+      const cr = cropRect(hit.line, img.naturalWidth, img.naturalHeight); const sc = Math.min(2, 1100 / cr.w);
+      const c = document.createElement("canvas"); c.width = Math.round(cr.w * sc); c.height = Math.round(cr.h * sc); const g = c.getContext("2d");
+      g.drawImage(img, cr.x, cr.y, cr.w, cr.h, 0, 0, c.width, c.height);
+      const W = hit.word; g.strokeStyle = "#e00"; g.lineWidth = 3; g.strokeRect((W.x0 - cr.x) * sc - 3, (hit.line.y0 - cr.y) * sc - 3, (W.x1 - W.x0) * sc + 6, (hit.line.y1 - hit.line.y0) * sc + 6);
+      g.fillStyle = "#e00"; const mx = ((W.x0 + W.x1) / 2 - cr.x) * sc, by = (hit.line.y1 - cr.y) * sc + 4; g.beginPath(); g.moveTo(mx, by); g.lineTo(mx - 7, by + 11); g.lineTo(mx + 7, by + 11); g.fill();
+      const res = await readWord({image: c.toDataURL("image/jpeg", 0.85)});
+      cache.current.set(key, res); setPopup(res);
+    } catch (e) { flash(e?.message || "Could not read that word. Try again."); }
+    finally { setBusy(false); }
+  };
+  const pd = e => { if (mark) return; down.current = {x: e.clientX, y: e.clientY, t: Date.now()}; };
+  const pu = e => {
+    if (mark) return; const d = down.current; down.current = null; if (!d) return;
+    const dx = e.clientX - d.x, dy = e.clientY - d.y;
+    if (Math.abs(dx) < 8 && Math.abs(dy) < 8) { tapAt(e.clientX, e.clientY); return; }
+    if (zoom === 1 && Math.abs(dx) > 70 && Math.abs(dy) < 45) go(dx < 0 ? 1 : -1); // swipe left = next page
+  };
+
+  // ── annotation gestures (all in page-width units) ──
+  const pt = e => { const r = pageEl.current.getBoundingClientRect(); return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.width]; };
+  const strokeW = () => (tool === "hl" ? HL_SIZES : PEN_SIZES)[sizeI];
+  const eraseR = () => 0.012 + sizeI * 0.008;
+  const finishText = (t, keep) => { setEditing(null); if (!t) return; const cur = notesRef.current; const rest = cur.texts.filter(x => x.id !== t.id);
+    if (keep && t.s.trim()) commit({...cur, texts: [...rest, t]}); else if (cur.texts.some(x => x.id === t.id)) commit({...cur, texts: rest}); };
+  const mdown = e => {
+    if (notesPage.current !== page) return; e.preventDefault(); ptrs.current.set(e.pointerId, 1);
+    if (ptrs.current.size > 1) { gest.current = null; setLive(null); return; }   // second finger cancels
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
+    const p = pt(e);
+    if (editing) { finishText(editing, true); return; }
+    if (tool === "pen" || tool === "hl") { gest.current = {k: "draw"}; setLive({id: noteId(), t: tool, c: tool === "hl" ? hlC : penC, w: strokeW(), pts: [p]}); }
+    else if (tool === "eraser") { const r = eraseAt(notesRef.current, p[0], p[1], eraseR()); gest.current = {k: "erase", pushed: false}; if (r.changed) { commit(r.notes); gest.current.pushed = true; } }
+    else if (tool === "text") { gest.current = {k: "text", p}; }
+  };
+  const mmove = e => {
+    const g = gest.current; if (!g || !ptrs.current.has(e.pointerId)) return; const p = pt(e);
+    if (g.k === "draw") { const l = liveRef.current; if (!l) return; const q = l.pts[l.pts.length - 1]; if (Math.hypot(p[0] - q[0], p[1] - q[1]) >= 0.0012) setLive({...l, pts: [...l.pts, p]}); }
+    else if (g.k === "erase") { const r = eraseAt(notesRef.current, p[0], p[1], eraseR()); if (r.changed) { if (!g.pushed) { commit(r.notes); g.pushed = true; } else changed(r.notes); } }
+  };
+  const mup = e => {
+    ptrs.current.delete(e.pointerId); const g = gest.current; gest.current = null; if (!g) return;
+    if (g.k === "draw") { const l = liveRef.current; setLive(null); if (l) commit({...notesRef.current, strokes: [...notesRef.current.strokes, l]}); }
+    else if (g.k === "text") { const size = TEXT_SIZES[sizeI]; setEditing({id: noteId(), x: Math.max(0, g.p[0] - 0.01), y: Math.max(0, g.p[1] - size * 0.6), s: "", c: penC, f: font, size}); }
+  };
+  const mcancel = e => { ptrs.current.delete(e.pointerId); gest.current = null; setLive(null); };
+  const textDown = (t, e) => { // existing text: tap = edit, drag = move
+    if (tool !== "text" && tool !== "eraser") return; e.stopPropagation(); e.preventDefault();
+    if (tool === "eraser") { commit({...notesRef.current, texts: notesRef.current.texts.filter(x => x.id !== t.id)}); return; }
+    if (editing) finishText(editing, true);
+    const r = pageEl.current.getBoundingClientRect(); const st = {sx: e.clientX, sy: e.clientY, ox: t.x, oy: t.y, moved: false, pushed: false};
+    const mv = ev => { const dx = ev.clientX - st.sx, dy = ev.clientY - st.sy; if (!st.moved && Math.hypot(dx, dy) < 6) return; st.moved = true;
+      const nt = {...t, x: Math.max(0, st.ox + dx / r.width), y: Math.max(0, st.oy + dy / r.width)}; const cur = notesRef.current; const next = {...cur, texts: cur.texts.map(x => x.id === t.id ? nt : x)};
+      if (!st.pushed) { commit(next); st.pushed = true; } else changed(next); };
+    const up = () => { window.removeEventListener("pointermove", mv); window.removeEventListener("pointerup", up); if (!st.moved) setEditing(notesRef.current.texts.find(x => x.id === t.id) || t); };
+    window.addEventListener("pointermove", mv); window.addEventListener("pointerup", up);
+  };
+
+  const z = d => setZoom(v => Math.min(3, Math.max(1, Math.round((v + d) * 10) / 10)));
+  const nat = imgRef.current ? {w: imgRef.current.naturalWidth, h: imgRef.current.naturalHeight} : null;
+  return (
+    <div className="bk-reader"><style>{BK_CSS}</style>
+      <div className="bk-rtop">
+        {!mark && <button className="bk-rbtn" onClick={onBack} aria-label="Back to my books"><ArrowLeft size={16}/></button>}
+        <div style={{flex: 1, minWidth: 0, fontSize: 14, fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis"}}>{mark ? (saveSt === "saving" ? "Saving…" : saveSt === "saved" ? "Saved ✓" : saveSt === "error" ? "Not saved" : "Marking up") : book.title}</div>
+        {mark && <button className="bk-rbtn" onClick={undo} disabled={!undoN} aria-label="Undo"><Undo2 size={16}/></button>}
+        {mark && <button className="bk-rbtn" onClick={redo} disabled={!redoN} aria-label="Redo"><Redo2 size={16}/></button>}
+        {!mark && <button className="bk-rbtn" onClick={() => { setMark(true); setHl(null); }} aria-label="Annotate this page"><Pencil size={16}/></button>}
+        {!mark && onDictionary && <button className="bk-rbtn" onClick={onDictionary} aria-label="Open the dictionary"><BookOpen size={16}/></button>}
+        <button className="bk-rbtn" onClick={() => z(-0.5)} disabled={zoom <= 1} aria-label="Zoom out"><ZoomOut size={16}/></button>
+        <button className="bk-rbtn" onClick={() => z(0.5)} disabled={zoom >= 3} aria-label="Zoom in"><ZoomIn size={16}/></button>
+        {mark && <button className="bk-rbtn on" onClick={() => { finishText(editing, true); setMark(false); }} aria-label="Done annotating"><Check size={16}/> Done</button>}
+      </div>
+      <div className="bk-scroll" onPointerDown={pd} onPointerUp={pu} onPointerCancel={() => { down.current = null; }}>
+        <div className="bk-page" ref={pageEl} style={{width: `${zoom * 100}%`, minHeight: url ? undefined : "60vh"}}>
+          {url ? <img ref={imgRef} src={url} crossOrigin="anonymous" alt={`Page ${page}`} onLoad={onLoad} draggable={false}/> : <div style={{display: "flex", justifyContent: "center", paddingTop: 80}}><RefreshCw size={22} className="spin" color="#999"/></div>}
+          {nat && nat.w > 0 && <svg className="bk-ink" viewBox={`0 0 1 ${nat.h / nat.w}`} preserveAspectRatio="none">
+            {[...notes.strokes, ...(live ? [live] : [])].map(st => <path key={st.id} d={strokePath(st.pts)} fill="none" stroke={st.c} strokeWidth={st.w} strokeLinecap={st.t === "hl" ? "butt" : "round"} strokeLinejoin="round" style={st.t === "hl" ? {mixBlendMode: "multiply", opacity: 0.55} : undefined}/>)}
+          </svg>}
+          {notes.texts.map(t => editing?.id === t.id ? null : <div key={t.id} className={"bk-txt" + (mark && (tool === "text" || tool === "eraser") ? " act" : "")} dir="auto" onPointerDown={e => textDown(t, e)} style={{left: `${t.x * 100}%`, top: `${t.y * 100}%`, fontSize: t.size * pw, color: t.c, fontFamily: FONTS.find(f => f.id === t.f)?.css}}>{t.s}</div>)}
+          {editing && <textarea className="bk-txt edit" dir="auto" autoFocus rows={1} value={editing.s} placeholder="Type…" onChange={e => setEditing({...editing, s: e.target.value})} onBlur={() => finishText(editing, true)}
+            onPointerDown={e => e.stopPropagation()} onKeyDown={e => { if (e.key === "Escape") finishText(editing, false); }}
+            style={{left: `${editing.x * 100}%`, top: `${editing.y * 100}%`, fontSize: editing.size * pw, color: editing.c, fontFamily: FONTS.find(f => f.id === editing.f)?.css, width: `${Math.min(0.9 - editing.x, 0.6) * 100}%`}}/>}
+          {mark && tool !== "hand" && <div className="bk-draw" onPointerDown={mdown} onPointerMove={mmove} onPointerUp={mup} onPointerCancel={mcancel}/>}
+          {hl && nat && nat.w > 0 && <div className="bk-hl" style={{left: `${(hl.x0 / nat.w) * 100}%`, top: `${(hl.y0 / nat.h) * 100}%`, width: `${((hl.x1 - hl.x0) / nat.w) * 100}%`, height: `${((hl.y1 - hl.y0) / nat.h) * 100}%`}}/>}
+        </div>
+        {(busy || msg) && <div className="bk-toast">{busy ? "Reading the word…" : msg}</div>}
+      </div>
+      {mark && <div className="bk-dock">
+        <div className="bk-row">
+          {[["hand", Hand, "Move"], ["pen", Pencil, "Pen"], ["hl", Highlighter, "Highlight"], ["eraser", Eraser, "Eraser"], ["text", Type, "Text"]].map(([k, I, l]) => <button key={k} className={"bk-tool" + (tool === k ? " on" : "")} onClick={() => { if (editing) finishText(editing, true); setTool(k); }} aria-label={l}><I size={18}/><span>{l}</span></button>)}
+        </div>
+        {tool !== "hand" && <div className="bk-row opts">
+          {[0, 1, 2].map(i => <button key={i} className={"bk-sz" + (sizeI === i ? " on" : "")} onClick={() => { setSizeI(i); if (editing && tool === "text") setEditing({...editing, size: TEXT_SIZES[i]}); }} aria-label={"Size " + (i + 1)}><i style={{width: 5 + i * 5, height: 5 + i * 5}}/></button>)}
+          <span style={{width: 4, flexShrink: 0}}/>
+          {(tool === "pen" || tool === "text") && PEN_COLORS.map(c => <button key={c} className={"bk-sw" + (penC === c ? " on" : "")} style={{background: c}} onClick={() => { setPenC(c); if (editing) setEditing({...editing, c}); }} aria-label={"Colour " + c}/>)}
+          {tool === "hl" && HL_COLORS.map(c => <button key={c} className={"bk-sw" + (hlC === c ? " on" : "")} style={{background: c}} onClick={() => setHlC(c)} aria-label={"Highlighter " + c}/>)}
+        </div>}
+        {tool === "text" && <div className="bk-row opts">
+          {FONTS.map(f => <button key={f.id} className={"bk-font" + (font === f.id ? " on" : "")} style={{fontFamily: f.css}} onClick={() => { setFont(f.id); if (editing) setEditing({...editing, f: f.id}); }}>{f.label}</button>)}
+        </div>}
+        <div className="bk-save">{tool === "hand" ? "Drag to scroll the zoomed page" : tool === "text" ? "Tap the page to type · tap a note to edit · drag to move" : tool === "eraser" ? "Rub over a mark or note to remove it" : "Notes are saved with this book"}</div>
+      </div>}
+      <div className="bk-rbot">
+        <button className="bk-rbtn" onClick={() => go(-1)} disabled={page <= 1}><ChevronRight size={16} style={{transform: "rotate(180deg)"}}/> Prev</button>
+        {jump === null
+          ? <button className="bk-rbtn" onClick={() => setJump(String(page))} style={{minWidth: 96}}>{page} / {total}</button>
+          : <form onSubmit={e => { e.preventDefault(); const n = parseInt(jump, 10); if (n >= 1 && n <= total) setPage(n); setJump(null); }}><input autoFocus inputMode="numeric" value={jump} onChange={e => setJump(e.target.value)} onBlur={() => setJump(null)} style={{width: 80, height: 38, borderRadius: 100, border: "none", textAlign: "center", fontSize: 15, background: "#fff", color: "#000"}}/></form>}
+        <button className="bk-rbtn" onClick={() => go(1)} disabled={page >= total}>Next <ChevronRight size={16}/></button>
+      </div>
+      {popup && renderWordPopup(popup, () => setPopup(null))}
+    </div>
+  );
+}

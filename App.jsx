@@ -1,5 +1,7 @@
 import { lookupPrompt, parseLookup, cardFromLookup, draftCard } from "./word-lookup.js";
+import { loadDictionary, searchDictionary, entriesForLetter, splitArabicTokens, LETTERS } from "./dictionary.js";
 import DuplicateFinder from "./DuplicateFinder.jsx";
+import {BooksScreen,BookReader,makeBooksStore} from "./Books.jsx";
 import {findExistingWord,normalizeDuplicateText} from "./card-duplicates.js";
 import {vocabLooksTruncated,splitVocabBatch,presplitListBatches,isHeadwordList} from "./vocab-import-batching.js";
 import {parseScriptureText,SCRIPTURE_TEMPLATE} from "./scripture-import.js";
@@ -585,6 +587,7 @@ const MODEL_FEATURES = [
   {tag:"dictation", label:"Dictation",              desc:"Dictation sentence generation"},
   {tag:"grammar",   label:"Grammar import",         desc:"Extract grammar cards from notes/PDFs — pick a vision-capable model (e.g. gpt-4o-mini) if you import screenshots"},
   {tag:"vocab",     label:"Vocab import",           desc:"Extract noun/verb flashcards from screenshots/PDFs — pick a vision-capable model (e.g. gpt-4o-mini) if you import photos"},
+  {tag:"bookRead",label:"Book word reading",desc:"Reads the word you tap on a book page — pick a vision-capable model that reads vowelled Arabic well (e.g. Gemini Flash or Claude)"},
   {tag:"watchSearch",label:"Arabic video search",desc:"Translate English video queries into Arabic; repeated queries reuse a device cache"},
   {tag:"watchLevel",label:"Video difficulty",desc:"Estimate Arabic video difficulty from transcript evidence before watching"},
   {tag:"watchBreakdown",label:"Watch word breakdown",desc:"Word-by-word translation of video transcripts (long answers — a cheap fast model is ideal)"},
@@ -778,7 +781,7 @@ const SEED_CARDS = {
 // ─────────────────────────────────────────────────────────────
 // CSS
 // ─────────────────────────────────────────────────────────────
-const CSS = `
+export const CSS = `
 @import url('https://fonts.googleapis.com/css2?family=Lora:wght@400;500;600&family=Noto+Sans+Bengali:wght@400;500;600&family=Outfit:wght@300;400;500;600&display=swap');
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 :root{
@@ -962,6 +965,24 @@ textarea.input{resize:vertical;min-height:110px;line-height:1.7}
 .insight-card.success{border-color:var(--know-border);background:var(--know-bg)}
 .test-option{display:flex;align-items:center;gap:12px;padding:14px 16px;background:var(--surface);border:1.5px solid var(--border);border-radius:var(--rs);cursor:pointer;transition:all .15s}
 .test-option:hover{border-color:var(--accent);background:var(--accent-bg)}
+.dict-fab{position:fixed;left:12px;bottom:calc(86px + env(safe-area-inset-bottom,0px));z-index:70;width:44px;height:44px;border-radius:50%;border:none;cursor:pointer;display:flex;align-items:center;justify-content:center;background:var(--accent);color:#fff;box-shadow:0 6px 18px rgba(155,58,12,.35);opacity:.92;transition:transform .15s,opacity .15s}
+.dict-fab:hover{opacity:1;transform:scale(1.06)}
+.dict-sheet{display:flex;flex-direction:column;height:88dvh;max-height:88dvh;padding:14px 14px 0!important}
+.dict-top{display:flex;align-items:center;gap:8px;padding:2px 2px 10px}
+.dict-search{display:flex;align-items:center;gap:8px;background:var(--surface2);border:1.5px solid var(--border);border-radius:var(--r);padding:4px 10px;margin-bottom:8px}
+.dict-input{flex:1;border:none!important;background:transparent!important;outline:none;font-size:19px;padding:6px 2px;color:var(--text);font-family:'Scheherazade New','Amiri','Traditional Arabic',serif}
+.dict-body{flex:1;overflow-y:auto;padding:0 2px 28px;-webkit-overflow-scrolling:touch}
+.dict-letters{display:grid;grid-template-columns:repeat(7,1fr);gap:8px;margin-top:6px}
+.dict-letter{border:1.5px solid var(--border);background:var(--surface);color:var(--text);border-radius:12px;font-size:24px;padding:6px 0;cursor:pointer;font-family:'Scheherazade New','Amiri','Traditional Arabic',serif}
+.dict-letter:hover,.dict-letter:active{border-color:var(--accent);background:var(--accent-bg);color:var(--accent)}
+.dict-row{display:flex;flex-direction:column;gap:2px;width:100%;text-align:right;direction:rtl;border:none;border-bottom:1px solid var(--border);background:transparent;padding:9px 4px;cursor:pointer;color:var(--text)}
+.dict-row:hover{background:var(--surface2)}
+.dict-h{font-size:22px;color:var(--accent)}
+.dict-sn{font-size:14px;color:var(--text2);line-height:1.5}
+.dict-why{font-size:11px;color:var(--text3);direction:ltr;text-align:left;font-family:'Outfit',sans-serif}
+.dict-def{font-size:20px;line-height:1.9;color:var(--text)}
+.dict-ex{font-size:18px;line-height:1.9;color:var(--text2);margin-top:4px;padding-right:12px;border-right:3px solid var(--accent-border)}
+.dict-warn{margin-top:10px;background:var(--weak-bg);color:var(--weak);border-radius:var(--rxs);padding:8px 11px;font-size:12px;line-height:1.5}
 `;
 
 // ─────────────────────────────────────────────────────────────
@@ -1909,7 +1930,8 @@ function ManualCardForm({initial=null,decks=[],defaultDeck="",onSave,onBack,onBu
   );
 }
 
-function WordPopup({word,context="",decks=[],cardStates={},onClose,onAddToFlashcard,trackUsage,sourceType,sourceName=""}) {
+function WordPopup({word,context="",decks=[],cardStates={},onClose,onAddToFlashcard,trackUsage,sourceType,sourceName="",onLookupDictionary}) {
+  const lookupDict=onLookupDictionary||_dictOpener;
   const [data,setData]=useState(null);
   const [loading,setLoading]=useState(true);
   const [targetDeck,setTargetDeck]=useState(()=>defaultDeckId(decks));
@@ -1973,7 +1995,10 @@ function WordPopup({word,context="",decks=[],cardStates={},onClose,onAddToFlashc
       <div className="drawer" style={{maxHeight:"84vh",overflowY:"auto"}}>
         <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:16}}>
           <div className="ar" style={{fontSize:38,color:"var(--accent)"}}>{word}</div>
-          <button className="btn btn-ghost" onClick={onClose} style={{width:32,height:32}}><X size={14}/></button>
+          <div style={{display:"flex",gap:6}}>
+            {lookupDict&&<button className="btn btn-ghost" title="Look up in the dictionary" aria-label="Look up in the dictionary" onClick={()=>{ const w=word; onClose(); lookupDict(w); }} style={{width:32,height:32}}><BookOpen size={14}/></button>}
+            <button className="btn btn-ghost" onClick={onClose} style={{width:32,height:32}}><X size={14}/></button>
+          </div>
         </div>
         {loading ? (
           <div style={{display:"flex",flexDirection:"column",alignItems:"center",gap:10,padding:"16px 0"}}>
@@ -2041,6 +2066,126 @@ function WordPopup({word,context="",decks=[],cardStates={},onClose,onAddToFlashc
       </div>
     </div>
   );
+}
+
+// ─────────────────────────────────────────────────────────────
+// DICTIONARY — المعجم العربي بين يديك (Arabic-Arabic learner's dictionary).
+// Search any form (headword, verb present, masdar, plural, with prefixes/suffixes) or browse A-Z like the
+// printed book. Every Arabic word in a definition/example is tappable and opens the normal word pop-up.
+// ─────────────────────────────────────────────────────────────
+let _dictOpener=null; // set by App: opens the dictionary at a word from anywhere (e.g. the word pop-up)
+const REASON_LABEL={exact:"",form:"matched another form",stem:"found after removing a prefix/suffix",prefix:"starts with what you typed"};
+function ArTokens({text,onWord}){
+  return <>{splitArabicTokens(text).map((t,i)=>t.word
+    ?<span key={i} className="ar-word" role="button" tabIndex={0} onClick={()=>onWord(t.text)} onKeyDown={e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();onWord(t.text);}}}>{t.text}</span>
+    :<span key={i}>{t.text}</span>)}</>;
+}
+function DictionarySheet({onClose,decks=[],cardStates={},onAddToFlashcard,trackUsage,initialQuery="",loadIndex=loadDictionary}){
+  const [index,setIndex]=useState(null);
+  const [err,setErr]=useState("");
+  const [query,setQuery]=useState(initialQuery);
+  const [letter,setLetter]=useState(null);
+  const [shown,setShown]=useState(60);
+  const [stack,setStack]=useState([]);       // entry ids opened (top = current)
+  const [word,setWord]=useState(null);       // {word,context} -> existing word pop-up
+  const inputRef=useRef(null);
+  useEffect(()=>{ let off=false; loadIndex().then(ix=>{ if(!off) setIndex(ix); }).catch(e=>{ if(!off) setErr(e?.message||"Could not load the dictionary"); }); return ()=>{off=true;}; },[]);
+  useEffect(()=>{ const h=e=>{ if(e.key==="Escape"&&!word) onClose(); }; window.addEventListener("keydown",h); return ()=>window.removeEventListener("keydown",h); },[onClose,word]);
+  const results=useMemo(()=>index&&query.trim()?searchDictionary(index,query):[],[index,query]);
+  const current=index&&stack.length?index.byId[stack[stack.length-1]]:null;
+  const open=id=>{ setStack(s=>[...s,id]); };
+  const back=()=>setStack(s=>s.slice(0,-1));
+  const goQuery=q=>{ setStack([]); setLetter(null); setQuery(q); setShown(60); };
+  const openWord=w=>{ // jump to a dictionary entry for a word (used by "انظر" links and the pop-up's dictionary button)
+    if(!index) return; const hit=searchDictionary(index,w,1)[0];
+    if(hit&&(hit.reason==="exact"||hit.reason==="form")) { setQuery(w); open(hit.entry.id); } else goQuery(w);
+  };
+  const tap=(w,ctx)=>setWord({word:w,context:ctx||""});
+  const move=d=>{ const n=index.byId[current.id+d]; if(n) setStack(s=>[...s.slice(0,-1),n.id]); };
+  const listed=letter&&!query.trim()?entriesForLetter(index,letter):null;
+  const snippet=e=>(e.s&&e.s[0]&&e.s[0].d)||(e.see?`انظر: ${e.see}`:"");
+  const row=(e,reason)=>(
+    <button key={e.id} className="dict-row" onClick={()=>open(e.id)}>
+      <span className="ar dict-h">{e.h}</span>
+      <span className="dict-sn ar">{snippet(e).slice(0,70)}</span>
+      {reason&&REASON_LABEL[reason]&&<span className="dict-why">{REASON_LABEL[reason]}</span>}
+    </button>);
+  return (
+    <>
+    <div className="overlay" onClick={e=>{ if(e.target===e.currentTarget) onClose(); }}>
+      <div className="drawer dict-sheet">
+        <div className="dict-top">
+          {current
+            ? <button className="btn btn-ghost" onClick={back} aria-label="Back" style={{width:34,height:34}}><ArrowLeft size={15}/></button>
+            : <BookOpen size={18} color="var(--accent)"/>}
+          <div className="ar" style={{fontSize:19,fontWeight:700,flex:1,textAlign:"right",direction:"rtl"}}>{current?current.h:"المعجم العربي بين يديك"}</div>
+          {current&&<>
+            <button className="btn btn-ghost" onClick={()=>move(1)} disabled={!index.byId[current.id+1]} aria-label="Next word" style={{width:30,height:30}}><ChevronRight size={14} style={{transform:"rotate(180deg)"}}/></button>
+            <button className="btn btn-ghost" onClick={()=>move(-1)} disabled={!index.byId[current.id-1]} aria-label="Previous word" style={{width:30,height:30}}><ChevronRight size={14}/></button></>}
+          <button className="btn btn-ghost" onClick={onClose} aria-label="Close" style={{width:34,height:34}}><X size={15}/></button>
+        </div>
+        {!current&&(
+          <div className="dict-search">
+            <Search size={16} color="var(--text3)"/>
+            <input ref={inputRef} autoFocus className="ar dict-input" dir="rtl" placeholder="ابحث عن كلمة…" value={query}
+              onChange={e=>{ setQuery(e.target.value); setLetter(null); setShown(60); }}/>
+            {query&&<button className="btn btn-ghost" onClick={()=>goQuery("")} aria-label="Clear" style={{width:28,height:28}}><X size={12}/></button>}
+          </div>)}
+        <div className="dict-body">
+          {err?<div role="alert" style={{color:"var(--weak)",fontSize:13,padding:"12px 2px"}}>{err}. Check your connection and reopen the dictionary.</div>
+          :!index?<div style={{display:"flex",justifyContent:"center",padding:30}}><RefreshCw size={18} className="spin" color="var(--accent)"/></div>
+          :current?(
+            <div className="dict-entry">
+              <div style={{display:"flex",gap:8,flexWrap:"wrap",alignItems:"center",marginBottom:6}}>
+                <span className="chip" style={{cursor:"default",minHeight:26,padding:"3px 10px"}}>{({verb:"verb",noun:"noun",adjective:"adjective",particle:"particle"})[current.t]||"word"}</span>
+                {current.p&&<span className="ar" style={{fontSize:17}}>{current.p}</span>}
+                {current.pl&&<span className="ar" style={{fontSize:15,color:"var(--text2)"}}>ج: {current.pl}</span>}
+              </div>
+              {current.see&&<div className="ar" dir="rtl" style={{fontSize:18,margin:"8px 0"}}>انظر: <span className="ar-word" role="button" tabIndex={0} onClick={()=>openWord(current.see)}>{current.see}</span></div>}
+              {(current.s||[]).map((s,i)=>(
+                <div key={i} style={{margin:"10px 0",paddingBottom:8,borderBottom:i<(current.s.length-1)?"1px dashed var(--border)":"none"}}>
+                  {s.d&&<div className="ar dict-def" dir="rtl"><ArTokens text={s.d} onWord={w=>tap(w,s.d)}/></div>}
+                  {(s.e||[]).map((x,j)=><div key={j} className="ar dict-ex" dir="rtl">«<ArTokens text={x} onWord={w=>tap(w,x)}/>»</div>)}
+                </div>))}
+              {current.u===1&&<div className="dict-warn">⚠ This entry was hard to read in the scan, so some words may be missing or wrong. Check the printed dictionary if it matters.</div>}
+              <div style={{display:"flex",gap:8,margin:"14px 0 6px"}}>
+                <button className="btn btn-primary" style={{flex:1,padding:"11px",borderRadius:"var(--rs)",fontSize:13.5}} onClick={()=>tap(current.h,(current.s&&current.s[0]&&(current.s[0].e[0]||current.s[0].d))||"")}><PlusCircle size={14}/> Add to flashcards</button>
+              </div>
+            </div>)
+          :query.trim()?(
+            results.length?<div>{results.map(r=>row(r.entry,r.reason))}</div>
+            :<div style={{textAlign:"center",padding:"24px 8px",color:"var(--text2)",fontSize:13.5,lineHeight:1.6}}>
+              Nothing found for <b className="ar">{query}</b>.<br/>Try the base form (singular noun, or the verb’s past tense).
+              <div style={{marginTop:14}}><button className="btn" style={{background:"var(--surface2)",color:"var(--text)",padding:"10px 16px",borderRadius:"var(--rs)",gap:6}} onClick={()=>tap(query.trim(),"")}><Sparkles size={14}/> Ask the AI about this word</button></div>
+            </div>)
+          :listed?(
+            <div>
+              <div style={{fontSize:12,color:"var(--text3)",margin:"2px 2px 8px"}}>{listed.length} entries starting with <span className="ar" style={{fontSize:15}}>{letter}</span></div>
+              {listed.slice(0,shown).map(e=>row(e))}
+              {listed.length>shown&&<button className="btn" style={{width:"100%",marginTop:8,background:"var(--surface2)",color:"var(--text2)",padding:10,borderRadius:"var(--rs)"}} onClick={()=>setShown(n=>n+120)}>Show more ({listed.length-shown} left)</button>}
+            </div>)
+          :(
+            <div>
+              <div className="ar dict-letters" dir="rtl">{LETTERS.map(l=><button key={l} className="dict-letter" onClick={()=>{ setLetter(l); setShown(60); }}>{l}</button>)}</div>
+              <div style={{fontSize:12.5,color:"var(--text3)",lineHeight:1.65,margin:"12px 2px"}}>Search any form of a word: the verb’s present tense, a plural, with or without vowels, even with a prefix like <span className="ar">وال</span>. Or browse by the first letter, like the printed dictionary. Tap any Arabic word inside a definition to open it.</div>
+            </div>)}
+        </div>
+      </div>
+    </div>
+    {word&&<WordPopup word={word.word} context={word.context} decks={decks} cardStates={cardStates} onClose={()=>setWord(null)} onAddToFlashcard={onAddToFlashcard} trackUsage={trackUsage}
+      sourceType="dictionary" sourceName="المعجم العربي بين يديك" onLookupDictionary={w=>{ setWord(null); openWord(w); }}/>}
+    </>
+  );
+}
+
+// Book reader: the page line is cropped with a red box on the tapped word; the AI names that word and the full line.
+async function readTappedWord(imageDataUrl,trackFn){
+  const prompt=`This image is ONE line cut from a fully vowelled Arabic textbook page (slivers of the neighbouring lines may show at the top or bottom: ignore them). A RED BOX marks the tapped word, and a small red triangle sits under it. The tapped word is the single word inside the red box; if the box covers two words, choose the one nearest the red triangle.
+Return ONLY JSON: {"word":"the tapped word exactly as printed, with all its vowel marks","line":"the whole line exactly as printed, with vowel marks"}`;
+  const raw=await callClaudeVision([{type:"text",text:prompt},{type:"image_url",image_url:{url:imageDataUrl}}],500,"bookRead",trackFn);
+  const j=extractJSON(raw); const first=splitArabicTokens(String(j?.word||"")).find(t=>t.word);
+  if(!first) throw new Error("Couldn't read that word. Try tapping it again.");
+  return {word:first.text,line:String(j?.line||"").trim()};
 }
 
 // Word lookups are short structured answers; a "reasoning" model (e.g.
@@ -2323,7 +2468,7 @@ function renderDeckCard(deck,cardStates,onOpenDeck,isGrammar=false,poolThreshold
   );
 }
 
-function HomeScreen({watchHours,decks,cardStates,onOpenDeck,onSettings,onCreateDeck,onReading,onListening,onConversation,onDictation,onCapsules,onSearch,onTranslate,onWatch,onProgress,onMasterReview,onGuide,onPresets,onGrammarImport,onVocabImport,onQuickAdd,onAddManual,onScriptureImport,darkMode,onToggleDark,studyLog,poolThresholdDays,immersionMode,immersionNudgeShown,onImmersionNudgeAction}) {
+function HomeScreen({onBooks,watchHours,decks,cardStates,onOpenDeck,onSettings,onCreateDeck,onReading,onListening,onConversation,onDictation,onCapsules,onSearch,onTranslate,onWatch,onProgress,onMasterReview,onGuide,onPresets,onGrammarImport,onVocabImport,onQuickAdd,onAddManual,onScriptureImport,darkMode,onToggleDark,studyLog,poolThresholdDays,immersionMode,immersionNudgeShown,onImmersionNudgeAction}) {
   const [deckSort,setDeckSort]=useState(()=>localStorage.getItem("arabic_fc_deck_sort")||"newest");
   useEffect(()=>{localStorage.setItem("arabic_fc_deck_sort",deckSort);},[deckSort]);
   const sortDecks=(arr)=>{
@@ -2482,6 +2627,7 @@ function HomeScreen({watchHours,decks,cardStates,onOpenDeck,onSettings,onCreateD
           <button className="btn btn-primary" onClick={onQuickAdd} style={{flex:1,padding:"12px",borderRadius:"var(--r)",fontSize:13.5,gap:7}}><Plus size={14}/> Quick add a word</button>
           <button className="btn" onClick={onAddManual} style={{flex:1,padding:"12px",borderRadius:"var(--r)",fontSize:13.5,background:"var(--surface)",border:"1.5px solid var(--border)",color:"var(--text2)",fontWeight:600,gap:7}}><BookOpen size={14}/> Hadith / Verse</button>
         </div>
+        {onBooks&&<button className="btn" onClick={onBooks} style={{width:"100%",marginBottom:12,padding:"12px",borderRadius:"var(--r)",fontSize:13.5,background:"var(--surface)",border:"1.5px solid var(--border)",color:"var(--text)",fontWeight:600,gap:7}}><BookOpen size={14}/> My Books — read &amp; tap words</button>}
         <button className="btn" onClick={onScriptureImport} style={{width:"100%",marginBottom:12,padding:"12px",borderRadius:"var(--r)",fontSize:13.5,background:"var(--harf-bg)",border:"1.5px solid var(--harf-border)",color:"var(--harf)",fontWeight:600,gap:7}}>
           <BookOpen size={14}/> Bulk import Quran &amp; Hadith
         </button>
@@ -11344,7 +11490,7 @@ function ProgressScreen({decks,cardStates,studyLog,onBack,onLogManual,watchProgr
 // ROOT
 // ─────────────────────────────────────────────────────────────
 function initUsage() {
-  const tags=["flashcard","sentence","reading","listening","wordLookup","regen","island","dictation","grammar","watchSearch","watchLevel","watchBreakdown","other","imageNB1","imageNB2","ttsGoogle","sttWhisper"];
+  const tags=["flashcard","sentence","reading","listening","wordLookup","regen","island","dictation","grammar","watchSearch","watchLevel","watchBreakdown","bookRead","other","imageNB1","imageNB2","ttsGoogle","sttWhisper"];
   const byTag={};
   // For text tags, the meaningful counters are tokens. For voice tags we
   // reuse the existing shape but treat inputTokens as "units" (chars for
@@ -12970,6 +13116,10 @@ export default function App() {
   const [usage,setUsage]=useState(initUsage);
   const [studyLog,setStudyLog]=useState(initStudyLog);
   const [showSearch,setShowSearch]=useState(false);
+  const [dict,setDict]=useState(null); // {query,nonce} while the dictionary is open
+  const [activeBookId,setActiveBookId]=useState(null);
+  const booksStore=useMemo(()=>user?.uid?makeBooksStore(user.uid):null,[user?.uid]);
+  _dictOpener=(q="")=>setDict({query:String(q||""),nonce:Date.now()});
   const [showOnboarding,setShowOnboarding]=useState(false);
   const [profile,setProfile]=useState(null); // {displayName,workingLevel,personalizationOn,personalContext,nativeLanguage}
   const [sessionRating,setSessionRating]=useState(null);
@@ -14148,10 +14298,17 @@ export default function App() {
   const commonProps={decks,cardStates,trackUsage,profile};
 
   const screens={
-    home:<HomeScreen {...commonProps} watchHours={(progressSummary(watchProgress.records).seconds/3600).toFixed(2)} onOpenDeck={openDeck} onSettings={()=>go("settings")} onCreateDeck={()=>go("createDeck")} onReading={()=>go("reading")} onListening={()=>go("listening")} onConversation={()=>go("conversation")} onDictation={()=>go("dictation")} onCapsules={()=>go("capsules")} onSearch={()=>setShowSearch(true)} onWatch={()=>go("watch")} onTranslate={()=>go("translate")} onProgress={()=>go("progress")} onMasterReview={()=>go("masterReview")} onGuide={()=>go("guide")} onPresets={()=>go("preset")} onGrammarImport={()=>{setGrammarTarget(null);go("grammarImport");}} onVocabImport={()=>{setVocabTarget(null);go("vocabImport");}} onQuickAdd={()=>go("quickAdd")} onScriptureImport={()=>go("scriptureImport")} onAddManual={()=>{setManualFrom("home");go("manualCard");}} darkMode={darkMode} onToggleDark={()=>setDarkMode(d=>!d)} studyLog={mergeWatchStudyLog(studyLog,watchProgress.records)} poolThresholdDays={getPoolThresholdDays(settings)} immersionMode={!!settings.immersionMode} immersionNudgeShown={!!settings.immersionNudgeShown} onImmersionNudgeAction={handleImmersionNudge}/>,
+    home:<HomeScreen {...commonProps} watchHours={(progressSummary(watchProgress.records).seconds/3600).toFixed(2)} onOpenDeck={openDeck} onSettings={()=>go("settings")} onCreateDeck={()=>go("createDeck")} onReading={()=>go("reading")} onListening={()=>go("listening")} onConversation={()=>go("conversation")} onDictation={()=>go("dictation")} onCapsules={()=>go("capsules")} onSearch={()=>setShowSearch(true)} onWatch={()=>go("watch")} onTranslate={()=>go("translate")} onProgress={()=>go("progress")} onMasterReview={()=>go("masterReview")} onGuide={()=>go("guide")} onPresets={()=>go("preset")} onGrammarImport={()=>{setGrammarTarget(null);go("grammarImport");}} onVocabImport={()=>{setVocabTarget(null);go("vocabImport");}} onQuickAdd={()=>go("quickAdd")} onBooks={()=>go("books")} onScriptureImport={()=>go("scriptureImport")} onAddManual={()=>{setManualFrom("home");go("manualCard");}} darkMode={darkMode} onToggleDark={()=>setDarkMode(d=>!d)} studyLog={mergeWatchStudyLog(studyLog,watchProgress.records)} poolThresholdDays={getPoolThresholdDays(settings)} immersionMode={!!settings.immersionMode} immersionNudgeShown={!!settings.immersionNudgeShown} onImmersionNudgeAction={handleImmersionNudge}/>,
     watch:<WatchScreen onBack={()=>go("home")} onAddToFlashcard={addToFlashcard} decks={decks} cardStates={cardStates} trackUsage={trackUsage} user={user} watchProgress={watchProgress}/>,
     translate:<TranslateScreen onBack={()=>go("home")} onAddToFlashcard={addToFlashcard} decks={decks} trackUsage={trackUsage} nativeLanguage={learnerLang}/>,
     grammarImport:<GrammarImportScreen key={grammarTarget?.id||"new"} onBack={()=>{setGrammarTarget(null);go("home");}} trackUsage={trackUsage} onSave={saveGrammarDeck} targetDeck={grammarTarget} nativeLanguage={learnerLang}/>,
+    books:booksStore&&<BooksScreen store={booksStore} onBack={()=>go("home")} onOpen={id=>{setActiveBookId(id);go("bookReader");}}/>,
+    bookReader:booksStore&&(()=>{
+      const b=booksStore.cached()?.books.find(x=>x.id===activeBookId);
+      return b?<BookReader key={b.id} store={booksStore} book={b} onBack={()=>go("books")} onDictionary={()=>_dictOpener&&_dictOpener("")}
+        readWord={({image})=>readTappedWord(image,trackUsage)}
+        renderWordPopup={(p,close)=><WordPopup word={p.word} context={p.line} decks={decks} cardStates={cardStates} onClose={close} onAddToFlashcard={addToFlashcard} trackUsage={trackUsage} sourceType="book" sourceName={b.title}/>}/>:null;
+    })(),
     vocabImport:<VocabImportScreen key={vocabTarget?.id||"new"} onBack={()=>{setVocabTarget(null);go("home");}} trackUsage={trackUsage} onSave={saveVocabDeck} targetDeck={vocabTarget} nativeLanguage={learnerLang} cardStates={cardStates}/>,
     capsules:<CapsulesScreen profile={profile} onOpen={(s)=>go(s)} onBack={()=>go("home")}/>,
     preset:<PresetLibraryScreen profile={profile} decks={decks} onBack={()=>go("home")}/>,
@@ -14225,6 +14382,8 @@ export default function App() {
     <><style>{CSS}</style>
       <ToastContainer/>
       {showSearch&&<GlobalSearch decks={decks} cardStates={cardStates} onClose={()=>setShowSearch(false)} onSelectCard={handleSearchSelect}/>}
+      {dict&&<DictionarySheet key={dict.nonce} initialQuery={dict.query} onClose={()=>setDict(null)} decks={decks} cardStates={cardStates} onAddToFlashcard={addToFlashcard} trackUsage={trackUsage}/>}
+      {!dict&&!showSearch&&screen!=="bookReader"&&<button className="dict-fab" aria-label="Open the dictionary" title="Dictionary" onClick={()=>setDict({query:"",nonce:Date.now()})}><BookOpen size={20}/></button>}
       {showOnboarding&&<Onboarding onComplete={completeOnboarding} initialProfile={profile}/>}
       {sessionRating&&<SessionRating module={sessionRating.module} onSubmit={(r)=>{logStudy({type:"app",module:sessionRating.module,minutes:0,rating:r,master:sessionRating.master||false});setSessionRating(null);}} onSkip={()=>setSessionRating(null)}/>}
       <div className="app">{screens[screen]}</div>
@@ -14232,3 +14391,5 @@ export default function App() {
     </>
   );
 }
+
+export { DictionarySheet };
