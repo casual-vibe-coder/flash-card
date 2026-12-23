@@ -114,7 +114,8 @@ export async function filesToPages(files, {startAt = 1, onTotal, onPage, onProgr
     pdfjs.GlobalWorkerOptions.workerSrc = (await import("pdfjs-dist/build/pdf.worker.min.mjs?url")).default;
     const url = URL.createObjectURL(pdf);
     try {
-      const doc = await pdfjs.getDocument({url, wasmUrl: "/pdfjs-wasm/"}).promise; // wasm decoders: scanned PDFs (fax/JBIG2/JPEG2000 pages) draw blank without them const total = doc.numPages; onTotal?.(total);
+      // wasm decoders: scanned PDFs (fax/JBIG2/JPEG2000 pages) draw blank without them
+      const doc = await pdfjs.getDocument({url, wasmUrl: "/pdfjs-wasm/"}).promise; const total = doc.numPages; onTotal?.(total);
       if (startAt > total) throw new Error("This file has fewer pages than the book you started. Pick the same PDF to resume.");
       const dims = await pump({total, startAt, onPage, onProgress, shouldStop, render: async n => {
         const page = await doc.getPage(n); const v1 = page.getViewport({scale: 1}); const scale = Math.min(3, PAGE_WIDTH / v1.width); const vp = page.getViewport({scale});
