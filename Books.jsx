@@ -3,13 +3,16 @@
 // All cloud access goes through a `store` object so the screens can be previewed/tested without Firebase.
 import React, {useState, useEffect, useRef, useMemo, useCallback} from "react";
 import {ArrowLeft, Plus, X, BookOpen, Trash2, Check, RefreshCw, ChevronRight, ZoomIn, ZoomOut, Upload, Heart, FileText, Pencil, Highlighter, Eraser, Type, Undo2, Redo2, Hand} from "lucide-react";
-import {ref as sRef, uploadBytes, uploadString, getDownloadURL, deleteObject} from "firebase/storage";
+import {ref as sRef, uploadBytes, uploadString, getDownloadURL, getBytes, deleteObject} from "firebase/storage";
 import {storage} from "./firebase.js";
 import {analyzePage, hitTest, cropRect, emptyNotes, normalizeNotes, strokePath, eraseAt, noteId, notesEmpty, PEN_COLORS, HL_COLORS, PEN_SIZES, HL_SIZES, TEXT_SIZES, FONTS, emptyLibrary, normalizeLibrary, addBook, updateBook, removeBook, booksByShelf, newBookId, STATUSES, STATUS_LABEL} from "./books.js";
 
 const lsGet = (k, d) => { try { return localStorage.getItem(k) || d; } catch { return d; } };
-const friendly = e => e?.code === "storage/unauthorized" ? "Books can't be saved yet: your Firebase Storage rules need the new Books rule (deploy storage.rules)." : (e?.message || "Something went wrong");
+const friendly = e => e?.code === "storage/unauthorized" ? "Firebase refused access to your books folder (storage/unauthorized). Make sure you are signed in to your own account, then tap Retry." : `${e?.message || "Something went wrong"}${e?.code ? " (" + e.code + ")" : ""}`;
 const PAGE_WIDTH = 1100; // stored page images are this wide (sharp enough to read vowel marks, small enough to load fast)
+
+const withTimeout = (p, ms, what) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(what + " is taking too long. Check your connection and tap Retry.")), ms))]);
+const readJson = async r => JSON.parse(new TextDecoder().decode(await getBytes(r))); // signed-in SDK read, no plain web request
 
 // ─────────────────────────────── cloud store ───────────────────────────────
 export function makeBooksStore(uid) {
@@ -18,11 +21,8 @@ export function makeBooksStore(uid) {
   const store = {
     async load(force = false) {
       if (lib && !force) return lib;
-      try {
-        const url = await getDownloadURL(sRef(storage, `${base}/library.json`));
-        const res = await fetch(url, {cache: "no-store"});
-        lib = normalizeLibrary(res.ok ? await res.json() : null);
-      } catch (e) {
+      try { lib = normalizeLibrary(await withTimeout(readJson(sRef(storage, `${base}/library.json`)), 25000, "Loading your books")); }
+      catch (e) {
         if (e?.code === "storage/object-not-found") lib = emptyLibrary();
         else throw e;
       }
@@ -45,7 +45,7 @@ export function makeBooksStore(uid) {
     async getNotes(id, n) {
       const k = `${id}/${n}`; if (notesCache.has(k)) return notesCache.get(k);
       let v = emptyNotes();
-      try { const u = await getDownloadURL(sRef(storage, `${base}/${id}/n${n}.json`)); const r = await fetch(u, {cache: "no-store"}); if (r.ok) v = normalizeNotes(await r.json()); }
+      try { v = normalizeNotes(await withTimeout(readJson(sRef(storage, `${base}/${id}/n${n}.json`)), 20000, "Loading notes")); }
       catch (e) { if (e?.code !== "storage/object-not-found") throw e; }
       notesCache.set(k, v); return v;
     },
@@ -190,13 +190,16 @@ export function BooksScreen({store, onBack, onOpen}) {
   const [wish, setWish] = useState(null);        // wishlist form
   const [confirmDel, setConfirmDel] = useState(null);
   const fileRef = useRef(null); const stopRef = useRef(false);
-  useEffect(() => { let off = false; store.load().then(l => { if (!off) setLib(l); }).catch(e => { if (!off) setErr(friendly(e)); }); return () => { off = true; }; }, [store]);
+  const [tries, setTries] = useState(0); const [slow, setSlow] = useState(false);
+  useEffect(() => { let off = false; setErr(""); setSlow(false); const t = setTimeout(() => { if (!off) setSlow(true); }, 7000);
+    store.load(tries > 0).then(l => { if (!off) setLib(l); }).catch(e => { if (!off) setErr(friendly(e)); }).finally(() => clearTimeout(t)); return () => { off = true; clearTimeout(t); }; }, [store, tries]);
   const commit = async next => { setLib(next); try { await store.save(next); } catch (e) { setErr(friendly(e)); } };
 
   const pick = files => { if (!files?.length) return; const f = files[0]; setSheet({files: [...files], title: (f.name || "Book").replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim() || "Book", status: "toread"}); };
   // Uploads a book (new, or resuming one that stopped). Progress is saved as it goes, so a stopped upload is never lost.
   const runUpload = async ({files, id, title, status, wishId, resume}) => {
     stopRef.current = false; setErr("");
+    if (!lib) { setErr("Your library has not loaded yet. Check your connection and reopen My Books."); return; }
     const f0 = files[0]; const old = resume ? lib.books.find(b => b.id === id) : null;
     if (resume && f0 && old?.srcSize && /pdf/i.test(f0.type + f0.name) && f0.size !== old.srcSize) { setErr(`That is a different file from the one you started (“${old.srcName}”). Pick the same PDF to resume.`); return; }
     let cur = resume ? lib : addBook(lib, {id, title, status, uploading: true, uploaded: 0, srcName: f0.name, srcSize: f0.size});
@@ -226,6 +229,22 @@ export function BooksScreen({store, onBack, onOpen}) {
   const tabs = [["all", "All"], ...STATUSES.map(s => [s, STATUS_LABEL[s]]), ["wishlist", "Wishlist"]];
   const shown = !lib ? [] : shelf === "all" ? lib.books.filter(b => b.kind !== "wish") : booksByShelf(lib, shelf);
   const count = k => !lib ? 0 : k === "all" ? lib.books.filter(b => b.kind !== "wish").length : booksByShelf(lib, k).length;
+  if (!lib) return (
+    <div className="bk-wrap"><style>{BK_CSS}</style>
+      <div className="bk-head"><button className="btn btn-ghost" onClick={onBack} aria-label="Back" style={{width:36,height:36}}><ArrowLeft size={16}/></button><h1>My Books</h1></div>
+      <div style={{flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 14, padding: "0 28px 80px", textAlign: "center"}}>
+        {err ? <>
+          <div style={{fontSize: 34}}>📚</div>
+          <div style={{fontWeight: 700, fontSize: 17}}>Couldn't open your books</div>
+          <div role="alert" style={{fontSize: 13, color: "var(--weak)", background: "var(--weak-bg)", padding: "10px 14px", borderRadius: "var(--rs)", lineHeight: 1.5, wordBreak: "break-word", maxWidth: 340}}>{err}</div>
+          <button className="btn btn-primary" style={{padding: "12px 28px", borderRadius: 100, fontSize: 14}} onClick={() => setTries(t => t + 1)}><RefreshCw size={14}/> Retry</button>
+        </> : <>
+          <RefreshCw size={30} className="spin" color="var(--accent)"/>
+          <div style={{fontWeight: 700, fontSize: 17}}>Opening your books…</div>
+          <div style={{fontSize: 13, color: "var(--text2)", lineHeight: 1.5}}>{slow ? "Still working. This is taking longer than usual, so check your connection." : "Getting your library from your account."}</div>
+        </>}
+      </div>
+    </div>);
   return (
     <div className="bk-wrap"><style>{BK_CSS}</style>
       <div className="bk-head">
