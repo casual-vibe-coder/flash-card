@@ -73,6 +73,11 @@ export function makeBooksStore(uid) {
 async function canvasToJpeg(canvas) { return new Promise(r => canvas.toBlob(r, "image/jpeg", 0.82)); }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 // retry one page upload a few times (patchy mobile signal); waits for the network to come back if it is offline
+// true when a rendered page has almost no ink (a page the PDF reader failed to draw)
+function looksBlank(canvas) {
+  try { const w = 140, h = Math.max(1, Math.round(canvas.height * w / canvas.width)); const c = document.createElement("canvas"); c.width = w; c.height = h; const g = c.getContext("2d", {willReadFrequently: true}); g.drawImage(canvas, 0, 0, w, h);
+    const d = g.getImageData(0, 0, w, h).data; let ink = 0; for (let i = 0; i < d.length; i += 4) if (d[i] < 200) ink++; return ink / (w * h) < 0.004; } catch { return false; }
+}
 async function withRetry(fn, shouldStop) {
   let last;
   for (let i = 0; i < 5; i++) {
@@ -85,12 +90,12 @@ async function withRetry(fn, shouldStop) {
 // Renders pages one by one (CPU) while up to `conc` uploads run at once. Progress = the last page with every earlier page done,
 // so an interrupted upload can resume exactly there.
 async function pump({total, startAt, render, onPage, onProgress, shouldStop, conc = 3}) {
-  const done = new Set(); let contiguous = startAt - 1; const inflight = new Set(); let failure = null; let dims = null;
+  const done = new Set(); let contiguous = startAt - 1; const inflight = new Set(); let failure = null; let dims = null; let blanks = 0, seen = 0;
   const bump = () => { while (done.has(contiguous + 1)) contiguous++; onProgress?.(contiguous, total); };
   try {
     for (let n = startAt; n <= total; n++) {
       if (failure) break; if (shouldStop?.()) throw new Error("cancelled");
-      const r = await render(n); if (!dims) dims = {w: r.w, h: r.h};
+      const r = await render(n); if (!dims) dims = {w: r.w, h: r.h}; seen++; if (r.blank) blanks++;
       const p = withRetry(() => onPage(n, r.blob, r.w, r.h), shouldStop).then(() => { done.add(n); bump(); }, e => { failure = failure || e; }).finally(() => inflight.delete(p));
       inflight.add(p);
       if (inflight.size >= conc) await Promise.race(inflight);
@@ -98,7 +103,7 @@ async function pump({total, startAt, render, onPage, onProgress, shouldStop, con
   } catch (e) { failure = failure || e; }
   await Promise.all(inflight);
   if (failure) { failure.uploadedThrough = contiguous; throw failure; }
-  return dims;
+  return dims && {...dims, blanks, seen};
 }
 // Reads a PDF (or several photos) and hands each page to `onPage(n, blob, w, h)`; `startAt` skips pages that are already uploaded.
 export async function filesToPages(files, {startAt = 1, onTotal, onPage, onProgress, shouldStop}) {
@@ -109,15 +114,15 @@ export async function filesToPages(files, {startAt = 1, onTotal, onPage, onProgr
     pdfjs.GlobalWorkerOptions.workerSrc = (await import("pdfjs-dist/build/pdf.worker.min.mjs?url")).default;
     const url = URL.createObjectURL(pdf);
     try {
-      const doc = await pdfjs.getDocument({url}).promise; const total = doc.numPages; onTotal?.(total);
+      const doc = await pdfjs.getDocument({url, wasmUrl: "/pdfjs-wasm/"}).promise; // wasm decoders: scanned PDFs (fax/JBIG2/JPEG2000 pages) draw blank without them const total = doc.numPages; onTotal?.(total);
       if (startAt > total) throw new Error("This file has fewer pages than the book you started. Pick the same PDF to resume.");
       const dims = await pump({total, startAt, onPage, onProgress, shouldStop, render: async n => {
         const page = await doc.getPage(n); const v1 = page.getViewport({scale: 1}); const scale = Math.min(3, PAGE_WIDTH / v1.width); const vp = page.getViewport({scale});
         const canvas = document.createElement("canvas"); canvas.width = Math.round(vp.width); canvas.height = Math.round(vp.height);
         await page.render({canvasContext: canvas.getContext("2d"), viewport: vp}).promise;
-        const blob = await canvasToJpeg(canvas); page.cleanup(); return {blob, w: canvas.width, h: canvas.height};
+        const blob = await canvasToJpeg(canvas); page.cleanup(); return {blob, w: canvas.width, h: canvas.height, blank: looksBlank(canvas)};
       }});
-      return {pageCount: total, pageW: dims?.w || 0, pageH: dims?.h || 0};
+      return {pageCount: total, pageW: dims?.w || 0, pageH: dims?.h || 0, blanks: dims?.blanks || 0, seen: dims?.seen || 0};
     } finally { URL.revokeObjectURL(url); }
   }
   const imgs = list.filter(f => /^image\//.test(f.type)).sort((a, b) => a.name.localeCompare(b.name, undefined, {numeric: true}));
@@ -223,7 +228,8 @@ export function BooksScreen({store, onBack, onOpen}) {
         onTotal: t => { gotTotal = t; persist(updateBook(cur, id, {pageCount: t})); setProg(p => p && {...p, total: t}); },
         onPage: (n, blob) => store.putPage(id, n, blob),
         onProgress: (d, t) => { lastDone = d; setProg(p => p && {...p, done: d, total: t}); persist(updateBook(cur, id, {uploaded: d})); }});
-      persist(updateBook(cur, id, {...info, uploading: false, uploaded: info.pageCount})); if (wishId) persist(removeBook(cur, wishId));
+      const {blanks, seen, ...fields} = info; persist(updateBook(cur, id, {...fields, uploading: false, uploaded: info.pageCount}));
+      if (seen >= 3 && blanks / seen > 0.6) setErr(`Heads up: ${blanks} of ${seen} pages came out blank, so this PDF uses something the reader cannot draw. Delete this book and try photos or screenshots of the pages instead.`); if (wishId) persist(removeBook(cur, wishId));
     } catch (e) {
       const through = Math.max(lastDone, e?.uploadedThrough || 0);
       if (through > 0) { persist(updateBook(cur, id, {uploaded: through})); setErr(e?.message === "cancelled" ? "" : `Upload paused at page ${through}${gotTotal ? " of " + gotTotal : ""}. ${friendly(e)} Your book is on the shelf: tap Resume to continue.`); }
