@@ -12,7 +12,7 @@ export function normalizeLibrary(raw){
   return {v:1,books:books.filter(b=>b&&typeof b.id==='string'&&b.id).map(b=>({
     id:b.id,kind:b.kind==='wish'?'wish':'book',title:String(b.title||'Untitled'),author:String(b.author||''),note:String(b.note||''),link:String(b.link||''),
     status:STATUSES.includes(b.status)?b.status:'toread',pageCount:Number.parseInt(b.pageCount,10)||0,lastPage:Number.parseInt(b.lastPage,10)||1,
-    pageW:Number(b.pageW)||0,pageH:Number(b.pageH)||0,addedAt:Number(b.addedAt)||0,uploading:!!b.uploading}))};
+    uploaded:Number.parseInt(b.uploaded,10)||0,srcName:String(b.srcName||''),srcSize:Number(b.srcSize)||0,pageW:Number(b.pageW)||0,pageH:Number(b.pageH)||0,addedAt:Number(b.addedAt)||0,uploading:!!b.uploading}))};
 }
 export const addBook=(lib,b)=>normalizeLibrary({books:[...lib.books,{status:'toread',addedAt:Date.now(),...b}]});
 export const updateBook=(lib,id,patch)=>normalizeLibrary({books:lib.books.map(b=>b.id===id?{...b,...patch}:b)});

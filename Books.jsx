@@ -62,8 +62,37 @@ export function makeBooksStore(uid) {
 
 // ─────────────────────────────── PDF / photos → page images ───────────────────────────────
 async function canvasToJpeg(canvas) { return new Promise(r => canvas.toBlob(r, "image/jpeg", 0.82)); }
-// Reads a PDF (or several photos) and hands each page to `onPage(n, blob, w, h)`. Reports progress as (done,total).
-export async function filesToPages(files, {onPage, onProgress, shouldStop}) {
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+// retry one page upload a few times (patchy mobile signal); waits for the network to come back if it is offline
+async function withRetry(fn, shouldStop) {
+  let last;
+  for (let i = 0; i < 5; i++) {
+    if (shouldStop?.()) throw new Error("cancelled");
+    if (typeof navigator !== "undefined" && navigator.onLine === false) await new Promise(r => { const h = () => { window.removeEventListener("online", h); r(); }; window.addEventListener("online", h); setTimeout(h, 15000); });
+    try { return await fn(); } catch (e) { last = e; if (e?.code === "storage/unauthorized") throw e; await sleep(800 * 2 ** i); }
+  }
+  throw last;
+}
+// Renders pages one by one (CPU) while up to `conc` uploads run at once. Progress = the last page with every earlier page done,
+// so an interrupted upload can resume exactly there.
+async function pump({total, startAt, render, onPage, onProgress, shouldStop, conc = 3}) {
+  const done = new Set(); let contiguous = startAt - 1; const inflight = new Set(); let failure = null; let dims = null;
+  const bump = () => { while (done.has(contiguous + 1)) contiguous++; onProgress?.(contiguous, total); };
+  try {
+    for (let n = startAt; n <= total; n++) {
+      if (failure) break; if (shouldStop?.()) throw new Error("cancelled");
+      const r = await render(n); if (!dims) dims = {w: r.w, h: r.h};
+      const p = withRetry(() => onPage(n, r.blob, r.w, r.h), shouldStop).then(() => { done.add(n); bump(); }, e => { failure = failure || e; }).finally(() => inflight.delete(p));
+      inflight.add(p);
+      if (inflight.size >= conc) await Promise.race(inflight);
+    }
+  } catch (e) { failure = failure || e; }
+  await Promise.all(inflight);
+  if (failure) { failure.uploadedThrough = contiguous; throw failure; }
+  return dims;
+}
+// Reads a PDF (or several photos) and hands each page to `onPage(n, blob, w, h)`; `startAt` skips pages that are already uploaded.
+export async function filesToPages(files, {startAt = 1, onTotal, onPage, onProgress, shouldStop}) {
   const list = [...files];
   const pdf = list.find(f => /pdf$/i.test(f.type) || /\.pdf$/i.test(f.name));
   if (pdf) {
@@ -71,33 +100,35 @@ export async function filesToPages(files, {onPage, onProgress, shouldStop}) {
     pdfjs.GlobalWorkerOptions.workerSrc = (await import("pdfjs-dist/build/pdf.worker.min.mjs?url")).default;
     const url = URL.createObjectURL(pdf);
     try {
-      const doc = await pdfjs.getDocument({url}).promise;
-      const total = doc.numPages; let first = null;
-      for (let n = 1; n <= total; n++) {
-        if (shouldStop?.()) throw new Error("cancelled");
-        const page = await doc.getPage(n);
-        const v1 = page.getViewport({scale: 1}); const scale = Math.min(3, PAGE_WIDTH / v1.width); const vp = page.getViewport({scale});
+      const doc = await pdfjs.getDocument({url}).promise; const total = doc.numPages; onTotal?.(total);
+      if (startAt > total) throw new Error("This file has fewer pages than the book you started. Pick the same PDF to resume.");
+      const dims = await pump({total, startAt, onPage, onProgress, shouldStop, render: async n => {
+        const page = await doc.getPage(n); const v1 = page.getViewport({scale: 1}); const scale = Math.min(3, PAGE_WIDTH / v1.width); const vp = page.getViewport({scale});
         const canvas = document.createElement("canvas"); canvas.width = Math.round(vp.width); canvas.height = Math.round(vp.height);
         await page.render({canvasContext: canvas.getContext("2d"), viewport: vp}).promise;
-        const blob = await canvasToJpeg(canvas); page.cleanup();
-        if (!first) first = {w: canvas.width, h: canvas.height};
-        await onPage(n, blob, canvas.width, canvas.height); onProgress?.(n, total);
-      }
-      return {pageCount: total, pageW: first?.w || 0, pageH: first?.h || 0};
+        const blob = await canvasToJpeg(canvas); page.cleanup(); return {blob, w: canvas.width, h: canvas.height};
+      }});
+      return {pageCount: total, pageW: dims?.w || 0, pageH: dims?.h || 0};
     } finally { URL.revokeObjectURL(url); }
   }
   const imgs = list.filter(f => /^image\//.test(f.type)).sort((a, b) => a.name.localeCompare(b.name, undefined, {numeric: true}));
   if (!imgs.length) throw new Error("Choose a PDF, or photos of the pages.");
-  let first = null;
-  for (let i = 0; i < imgs.length; i++) {
-    if (shouldStop?.()) throw new Error("cancelled");
-    const bmp = await createImageBitmap(imgs[i]); const scale = PAGE_WIDTH / bmp.width;
+  onTotal?.(imgs.length);
+  const dims = await pump({total: imgs.length, startAt, onPage, onProgress, shouldStop, render: async n => {
+    const bmp = await createImageBitmap(imgs[n - 1]); const scale = PAGE_WIDTH / bmp.width;
     const canvas = document.createElement("canvas"); canvas.width = PAGE_WIDTH; canvas.height = Math.round(bmp.height * scale);
     canvas.getContext("2d").drawImage(bmp, 0, 0, canvas.width, canvas.height); bmp.close?.();
-    const blob = await canvasToJpeg(canvas); if (!first) first = {w: canvas.width, h: canvas.height};
-    await onPage(i + 1, blob, canvas.width, canvas.height); onProgress?.(i + 1, imgs.length);
-  }
-  return {pageCount: imgs.length, pageW: first.w, pageH: first.h};
+    return {blob: await canvasToJpeg(canvas), w: canvas.width, h: canvas.height};
+  }});
+  return {pageCount: imgs.length, pageW: dims?.w || 0, pageH: dims?.h || 0};
+}
+// keep the phone screen on while a long upload runs (re-acquired if the tab comes back to the front)
+async function keepAwake() {
+  let lock = null, off = false;
+  const get = async () => { try { if (!off && navigator.wakeLock && document.visibilityState === "visible") lock = await navigator.wakeLock.request("screen"); } catch {} };
+  const vis = () => { if (document.visibilityState === "visible") get(); };
+  document.addEventListener("visibilitychange", vis); await get();
+  return () => { off = true; document.removeEventListener("visibilitychange", vis); try { lock?.release(); } catch {} };
 }
 
 const BK_CSS = `
@@ -146,7 +177,7 @@ textarea.bk-txt.edit{pointer-events:auto;z-index:5;background:rgba(255,255,255,.
 // ─────────────────────────────── shelf ───────────────────────────────
 function Cover({store, book}) {
   const [url, setUrl] = useState(null);
-  useEffect(() => { let off = false; if (book.pageCount && !book.uploading) store.pageUrl(book.id, 1).then(u => { if (!off) setUrl(u); }).catch(() => {}); return () => { off = true; }; }, [book.id, book.pageCount, book.uploading]);
+  useEffect(() => { let off = false; if ((book.pageCount && !book.uploading) || book.uploaded > 0) store.pageUrl(book.id, 1).then(u => { if (!off) setUrl(u); }).catch(() => {}); return () => { off = true; }; }, [book.id, book.pageCount, book.uploading, book.uploaded > 0]);
   return <div className="bk-cover">{url ? <img src={url} alt="" loading="lazy"/> : <BookOpen size={30} color="var(--text3)"/>}</div>;
 }
 
@@ -163,18 +194,31 @@ export function BooksScreen({store, onBack, onOpen}) {
   const commit = async next => { setLib(next); try { await store.save(next); } catch (e) { setErr(friendly(e)); } };
 
   const pick = files => { if (!files?.length) return; const f = files[0]; setSheet({files: [...files], title: (f.name || "Book").replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim() || "Book", status: "toread"}); };
-  const startUpload = async () => {
-    const s = sheet; if (!s) return; setSheet(null); stopRef.current = false; setErr("");
-    const id = newBookId(); let cur = addBook(lib, {id, title: s.title.trim() || "Book", status: s.status, uploading: true}); await commit(cur);
-    setProg({done: 0, total: 0, title: s.title});
+  // Uploads a book (new, or resuming one that stopped). Progress is saved as it goes, so a stopped upload is never lost.
+  const runUpload = async ({files, id, title, status, wishId, resume}) => {
+    stopRef.current = false; setErr("");
+    const f0 = files[0]; const old = resume ? lib.books.find(b => b.id === id) : null;
+    if (resume && f0 && old?.srcSize && /pdf/i.test(f0.type + f0.name) && f0.size !== old.srcSize) { setErr(`That is a different file from the one you started (“${old.srcName}”). Pick the same PDF to resume.`); return; }
+    let cur = resume ? lib : addBook(lib, {id, title, status, uploading: true, uploaded: 0, srcName: f0.name, srcSize: f0.size});
+    let saving = null, latest = null;
+    const persist = next => { cur = next; latest = next; setLib(next); if (saving) return; saving = (async () => { while (latest) { const x = latest; latest = null; try { await store.save(x); } catch {} } })().finally(() => { saving = null; }); };
+    persist(cur); while (saving) await saving;
+    const startAt = (old?.uploaded || 0) + 1; let gotTotal = old?.pageCount || 0;
+    setProg({id, done: startAt - 1, total: gotTotal, title: old?.title || title});
+    const release = await keepAwake(); let lastDone = startAt - 1;
     try {
-      const info = await filesToPages(s.files, {shouldStop: () => stopRef.current, onPage: (n, blob) => store.putPage(id, n, blob), onProgress: (done, total) => setProg(p => ({...p, done, total}))});
-      cur = updateBook(cur, id, {...info, uploading: false}); if (s.wishId) cur = removeBook(cur, s.wishId); await commit(cur);
+      const info = await filesToPages(files, {startAt, shouldStop: () => stopRef.current,
+        onTotal: t => { gotTotal = t; persist(updateBook(cur, id, {pageCount: t})); setProg(p => p && {...p, total: t}); },
+        onPage: (n, blob) => store.putPage(id, n, blob),
+        onProgress: (d, t) => { lastDone = d; setProg(p => p && {...p, done: d, total: t}); persist(updateBook(cur, id, {uploaded: d})); }});
+      persist(updateBook(cur, id, {...info, uploading: false, uploaded: info.pageCount})); if (wishId) persist(removeBook(cur, wishId));
     } catch (e) {
-      cur = removeBook(cur, id); await commit(cur);
-      if (e?.message !== "cancelled") setErr(friendly(e));
-    } finally { setProg(null); }
+      const through = Math.max(lastDone, e?.uploadedThrough || 0);
+      if (through > 0) { persist(updateBook(cur, id, {uploaded: through})); setErr(e?.message === "cancelled" ? "" : `Upload paused at page ${through}${gotTotal ? " of " + gotTotal : ""}. ${friendly(e)} Your book is on the shelf: tap Resume to continue.`); }
+      else { persist(removeBook(cur, id)); if (e?.message !== "cancelled") setErr(friendly(e)); }
+    } finally { release(); while (saving) await saving; setProg(null); }
   };
+  const startUpload = async () => { const s = sheet; if (!s) return; setSheet(null); await runUpload({files: s.files, id: newBookId(), title: s.title.trim() || "Book", status: s.status, wishId: s.wishId}); };
   const del = async b => { setConfirmDel(null); const next = removeBook(lib, b.id); await commit(next); if (b.kind !== "wish") store.removeFiles(b.id, b.pageCount); };
   const cycle = b => { const i = STATUSES.indexOf(b.status); commit(updateBook(lib, b.id, {status: STATUSES[(i + 1) % STATUSES.length]})); };
   const saveWish = async () => { if (!wish?.title.trim()) return; const next = addBook(lib, {id: newBookId(), kind: "wish", title: wish.title.trim(), author: wish.author, note: wish.note}); setWish(null); await commit(next); };
@@ -211,11 +255,15 @@ export function BooksScreen({store, onBack, onOpen}) {
           </div>)
         : shown.length === 0 ? <div className="bk-empty">{shelf === "all" ? <>No books yet.<br/>Tap <b>Add a book</b> and choose a PDF, or photos of the pages. It becomes a book you can tap words in.</> : `Nothing in “${STATUS_LABEL[shelf]}” yet.`}</div>
         : <div className="bk-grid">{shown.map(b => (
-            <div key={b.id} className="bk-card" role="button" tabIndex={0} onClick={() => !b.uploading && onOpen(b.id)} onKeyDown={e => { if (e.key === "Enter" && !b.uploading) onOpen(b.id); }}>
+            <div key={b.id} className="bk-card" role="button" tabIndex={0} onClick={() => b.uploaded > 0 || !b.uploading ? onOpen(b.id) : null} onKeyDown={e => { if (e.key === "Enter" && (b.uploaded > 0 || !b.uploading)) onOpen(b.id); }}>
               <Cover store={store} book={b}/>
               <div className="bk-meta">
                 <div className="bk-title">{b.title}</div>
-                {b.pageCount > 0 && <><div className="bk-bar"><i style={{width: `${Math.min(100, Math.round((b.lastPage / b.pageCount) * 100))}%`}}/></div><div style={{fontSize: 11.5, color: "var(--text3)"}}>page {b.lastPage} of {b.pageCount}</div></>}
+                {b.uploading && <><div className="bk-bar"><i style={{width: `${b.pageCount ? Math.round((b.uploaded / b.pageCount) * 100) : 3}%`}}/></div>
+                  {prog?.id === b.id ? <div style={{fontSize: 11.5, color: "var(--text3)"}}>Uploading… page {prog.done}{prog.total ? " of " + prog.total : ""}</div>
+                    : <><div style={{fontSize: 11.5, color: "var(--weak)", fontWeight: 600}}>Paused · {b.uploaded || 0}{b.pageCount ? " of " + b.pageCount : ""} pages saved</div>
+                      <button className="chip" style={{minHeight: 28, padding: "3px 12px", fontSize: 12, background: "var(--accent)", color: "#fff", borderColor: "var(--accent)", alignSelf: "flex-start"}} onClick={e => { e.stopPropagation(); const f = fileRef.current; f.dataset.resume = b.id; f.click(); }}><Upload size={12}/> Resume</button></>}</>}
+                {b.pageCount > 0 && !b.uploading && <><div className="bk-bar"><i style={{width: `${Math.min(100, Math.round((b.lastPage / b.pageCount) * 100))}%`}}/></div><div style={{fontSize: 11.5, color: "var(--text3)"}}>page {b.lastPage} of {b.pageCount}</div></>}
                 <div style={{display: "flex", gap: 6, alignItems: "center"}}>
                   <button className="chip" style={{minHeight: 26, padding: "3px 10px", fontSize: 11.5}} onClick={e => { e.stopPropagation(); cycle(b); }} title="Tap to change">{STATUS_LABEL[b.status]}</button>
                   <span style={{flex: 1}}/>
@@ -224,7 +272,7 @@ export function BooksScreen({store, onBack, onOpen}) {
                 </div>
               </div>
             </div>))}</div>}
-      <input ref={fileRef} type="file" accept=".pdf,application/pdf,image/*" multiple hidden onChange={e => { const f = e.target.files; const wid = e.target.dataset.wish; e.target.dataset.wish = ""; if (f?.length) { pick(f); if (wid) setSheet(s => s && {...s, wishId: wid, title: lib.books.find(b => b.id === wid)?.title || s.title}); } e.target.value = ""; }}/>
+      <input ref={fileRef} type="file" accept=".pdf,application/pdf,image/*" multiple hidden onChange={e => { const f = e.target.files; const wid = e.target.dataset.wish; const rid = e.target.dataset.resume; e.target.dataset.wish = ""; e.target.dataset.resume = ""; if (f?.length && rid) { runUpload({files: [...f], id: rid, resume: true}); e.target.value = ""; return; } if (f?.length) { pick(f); if (wid) setSheet(s => s && {...s, wishId: wid, title: lib.books.find(b => b.id === wid)?.title || s.title}); } e.target.value = ""; }}/>
       {shelf === "wishlist"
         ? <button className="bk-fab" onClick={() => setWish({title: "", author: "", note: ""})}><Plus size={16}/> Add to wishlist</button>
         : <button className="bk-fab" onClick={() => fileRef.current?.click()}><Plus size={16}/> Add a book</button>}
@@ -234,7 +282,7 @@ export function BooksScreen({store, onBack, onOpen}) {
           <div style={{fontSize: 12.5, color: "var(--text3)", display: "flex", gap: 6, alignItems: "center"}}><FileText size={13}/> {sheet.files.length === 1 ? sheet.files[0].name : `${sheet.files.length} photos`}</div>
           <input className="input" value={sheet.title} onChange={e => setSheet({...sheet, title: e.target.value})} placeholder="Title"/>
           <div className="seg">{STATUSES.map(s => <button key={s} className={`seg-opt${sheet.status === s ? " on" : ""}`} onClick={() => setSheet({...sheet, status: s})}>{STATUS_LABEL[s]}</button>)}</div>
-          <div style={{fontSize: 12, color: "var(--text3)", lineHeight: 1.55}}>Each page is saved as a picture in your own account, so it works on your phone and computer. A long book takes a few minutes. Keep this screen open until it finishes.</div>
+          <div style={{fontSize: 12, color: "var(--text3)", lineHeight: 1.55}}>Each page is saved as a picture in your own account, so it works on your phone and computer. A long book takes a few minutes: I keep your screen awake while it uploads. If it ever stops, the book stays on your shelf and you can tap Resume. This uses no AI credits.</div>
           <button className="btn btn-primary" style={{padding: 13, borderRadius: "var(--rs)", fontSize: 14}} onClick={startUpload}>Add book</button>
         </div></div>)}
       {wish && (
@@ -248,10 +296,10 @@ export function BooksScreen({store, onBack, onOpen}) {
       {prog && (
         <div className="overlay" style={{alignItems: "center"}}><div className="drawer" style={{borderRadius: 22, maxWidth: 360, textAlign: "center", display: "flex", flexDirection: "column", gap: 12}}>
           <RefreshCw size={22} className="spin" color="var(--accent)" style={{margin: "0 auto"}}/>
-          <div style={{fontWeight: 600}}>Preparing “{prog.title}”</div>
+          <div style={{fontWeight: 600}}>Uploading “{prog.title}”</div>
           <div className="bk-bar"><i style={{width: `${prog.total ? Math.round((prog.done / prog.total) * 100) : 4}%`}}/></div>
-          <div style={{fontSize: 13, color: "var(--text2)"}}>{prog.total ? `Page ${prog.done} of ${prog.total}` : "Opening the file…"}</div>
-          <button className="btn" style={{background: "var(--surface2)", color: "var(--text2)", padding: 10, borderRadius: "var(--rs)"}} onClick={() => { stopRef.current = true; }}>Cancel</button>
+          <div style={{fontSize: 13, color: "var(--text2)"}}>{prog.total ? `Page ${prog.done} of ${prog.total} · ${Math.round((prog.done / prog.total) * 100)}%` : "Opening the file…"}</div><div style={{fontSize: 11.5, color: "var(--text3)"}}>Screen stays on. Cancel keeps what is saved so far.</div>
+          <button className="btn" style={{background: "var(--surface2)", color: "var(--text2)", padding: 10, borderRadius: "var(--rs)"}} onClick={() => { stopRef.current = true; }}>Pause</button>
         </div></div>)}
     </div>
   );
@@ -286,7 +334,7 @@ export function BookReader({store, book, onBack, readWord, renderWordPopup, onDi
   const notesRef = useRef(notes); const notesPage = useRef(0); const dirty = useRef(false); const hist = useRef({u: [], r: []}); const noteT = useRef(null);
   const ptrs = useRef(new Map()); const gest = useRef(null); const pageEl = useRef(null); const [pw, setPw] = useState(600);
   const imgRef = useRef(null); const cache = useRef(new Map()); const down = useRef(null); const saveT = useRef(null); const msgT = useRef(null);
-  const total = book.pageCount || 1;
+  const total = book.uploading ? Math.max(1, book.uploaded || 1) : (book.pageCount || 1);
   const flash = m => { setMsg(m); clearTimeout(msgT.current); msgT.current = setTimeout(() => setMsg(""), 2600); };
 
   useEffect(() => { let off = false; setUrl(null); setLines(null); setHl(null);
