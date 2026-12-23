@@ -996,7 +996,7 @@ textarea.input{resize:vertical;min-height:110px;line-height:1.7}
 // Avoids threading model as a prop through every screen component.
 let _defaultModel = "openai/gpt-4o-mini";
 let _modelByTag = {}; // per-feature override: tag -> modelId
-const BOOK_READ_MODEL="google/gemini-2.5-flash";
+const BOOK_READ_MODEL="google/gemini-3.8-flash";
 let _imageModel = "gemini-2.5-flash-image";
 let _orKey = ""; // OpenRouter key — synced from settings
 let _gKey = ""; // Google AI Studio key for Nano Banana image gen — synced from settings
@@ -1017,7 +1017,7 @@ function pickModelForTag(tag){
   if(_modelByTag[tag]) return _modelByTag[tag];
   // reading vowel marks off a scanned page needs a stronger vision model than the cheap default (a Settings override above still wins)
   if(tag==="bookRead") return BOOK_READ_MODEL;
-  if(_learnerLang!=="English"&&_defaultModel==="openai/gpt-4o-mini"&&MULTILINGUAL_TAGS.has(tag)) return "google/gemini-2.5-flash";
+  if(_learnerLang!=="English"&&_defaultModel==="openai/gpt-4o-mini"&&MULTILINGUAL_TAGS.has(tag)) return "google/gemini-3.8-flash";
   return _defaultModel;
 }
 
@@ -2200,7 +2200,7 @@ Return ONLY JSON: {"word":"the tapped word exactly as printed","line":"the whole
 // even if a reasoning one is picked in Settings, and remember answers so the
 // same word in the same sentence is instant the second time.
 const LOOKUP_FAST_MODEL="openai/gpt-4o-mini";
-const LOOKUP_MULTI_MODEL="google/gemini-2.5-flash";
+const LOOKUP_MULTI_MODEL="google/gemini-3.8-flash";
 const isReasoningModel=m=>/gpt-5|(^|\/)o[134](-|$)|deepseek-r1|thinking/i.test(m||"");
 async function lookupWord(word,context,trackFn,fresh=false){
   const ctx=String(context||"").slice(0,300);
