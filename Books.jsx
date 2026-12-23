@@ -13,9 +13,14 @@ const PAGE_WIDTH = 1100; // stored page images are this wide (sharp enough to re
 
 const diag = () => `signed in: ${auth?.currentUser ? "yes" : "NO"} · online: ${typeof navigator !== "undefined" && navigator.onLine === false ? "NO" : "yes"}`;
 const withTimeout = (p, ms, what) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(what + " is taking too long. Check your connection and tap Retry.")), ms))]);
-// Read a JSON file via its signed download link, then a plain fetch. (The SDK's own getBytes read is answered with HTTP 503 on this project, and
-// a fetch with cache:"no-store" is refused by CORS, so neither is used.) A throwaway query value keeps the browser from showing a stale copy.
-const readJson = async r => { const u = await getDownloadURL(r); const res = await fetch(u + (u.includes("?") ? "&" : "?") + "_=" + Date.now()); if (!res.ok) throw Object.assign(new Error("Could not read " + r.name + " (HTTP " + res.status + ")"), {code: res.status === 404 ? "storage/object-not-found" : "http/" + res.status}); return res.json(); };
+// Reading file CONTENTS: this project's bucket answers browser cross-origin reads with HTTP 503 (same-origin and plain navigation work), so the app
+// gets the signed download link from the SDK and has its own site's /api/fbfile relay fetch the bytes. Writes and the link lookup are unaffected.
+const viaRelay = async link => {
+  const r = await fetch("/api/fbfile?u=" + encodeURIComponent(link));
+  if (!r.ok) { const e = new Error(`Could not read your file (relay HTTP ${r.status})`); e.code = r.status === 404 ? "storage/object-not-found" : "relay/" + r.status; throw e; }
+  return r;
+};
+const readJson = async r => (await viaRelay(await getDownloadURL(r))).json();
 
 // ─────────────────────────────── cloud store ───────────────────────────────
 export function makeBooksStore(uid) {
@@ -43,7 +48,8 @@ export function makeBooksStore(uid) {
     },
     async pageUrl(id, n) {
       const k = `${id}/${n}`; if (urlCache.has(k)) return urlCache.get(k);
-      const u = await getDownloadURL(sRef(storage, `${base}/${id}/p${n}.jpg`)); urlCache.set(k, u); return u;
+      const p = (async () => { const link = await getDownloadURL(sRef(storage, `${base}/${id}/p${n}.jpg`)); return URL.createObjectURL(await (await viaRelay(link)).blob()); })();
+      urlCache.set(k, p); p.catch(() => urlCache.delete(k)); return p;
     },
     async getNotes(id, n) {
       const k = `${id}/${n}`; if (notesCache.has(k)) return notesCache.get(k);
