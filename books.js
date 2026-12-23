@@ -4,6 +4,23 @@
 export const STATUSES=['toread','reading','done'];
 export const STATUS_LABEL={toread:'To read',reading:'Reading',done:'Done'};
 
+// ---------- words saved from a book ----------
+export const MAX_BOOK_WORDS=3000;
+export function normalizeWords(raw){
+  return (Array.isArray(raw)?raw:[]).filter(w=>w&&typeof w.ar==='string'&&w.ar.trim()).slice(-MAX_BOOK_WORDS).map(w=>({
+    ar:w.ar.trim(),en:String(w.en||'').slice(0,160),page:Math.max(1,Number.parseInt(w.page,10)||1),t:Number(w.t)||0,deck:String(w.deck||''),cardId:String(w.cardId||'')}));
+}
+// add a saved word to a book (the same word on the same page is only listed once)
+export function addBookWord(lib,id,w){
+  return normalizeLibrary({books:lib.books.map(b=>{
+    if(b.id!==id)return b;
+    const cur=normalizeWords(b.words);const nw=normalizeWords([w]);if(!nw.length)return b;
+    const dup=cur.some(x=>x.ar===nw[0].ar&&x.page===nw[0].page);
+    return dup?b:{...b,words:[...cur,{...nw[0],t:nw[0].t||Date.now()}]};
+  })});
+}
+export const removeBookWord=(lib,id,idx)=>normalizeLibrary({books:lib.books.map(b=>b.id===id?{...b,words:normalizeWords(b.words).filter((_,i)=>i!==idx)}:b)});
+
 // ---------- library ----------
 export const emptyLibrary=()=>({v:1,books:[]});
 export const newBookId=()=>'b'+Date.now().toString(36)+Math.random().toString(36).slice(2,6);
@@ -12,7 +29,7 @@ export function normalizeLibrary(raw){
   return {v:1,books:books.filter(b=>b&&typeof b.id==='string'&&b.id).map(b=>({
     id:b.id,kind:b.kind==='wish'?'wish':'book',title:String(b.title||'Untitled'),author:String(b.author||''),note:String(b.note||''),link:String(b.link||''),
     status:STATUSES.includes(b.status)?b.status:'toread',pageCount:Number.parseInt(b.pageCount,10)||0,lastPage:Number.parseInt(b.lastPage,10)||1,
-    uploaded:Number.parseInt(b.uploaded,10)||0,srcName:String(b.srcName||''),srcSize:Number(b.srcSize)||0,pageW:Number(b.pageW)||0,pageH:Number(b.pageH)||0,addedAt:Number(b.addedAt)||0,uploading:!!b.uploading}))};
+    uploaded:Number.parseInt(b.uploaded,10)||0,words:normalizeWords(b.words),srcName:String(b.srcName||''),srcSize:Number(b.srcSize)||0,pageW:Number(b.pageW)||0,pageH:Number(b.pageH)||0,addedAt:Number(b.addedAt)||0,uploading:!!b.uploading}))};
 }
 export const addBook=(lib,b)=>normalizeLibrary({books:[...lib.books,{status:'toread',addedAt:Date.now(),...b}]});
 export const updateBook=(lib,id,patch)=>normalizeLibrary({books:lib.books.map(b=>b.id===id?{...b,...patch}:b)});

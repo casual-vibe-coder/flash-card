@@ -79,3 +79,13 @@ test('verbs get every conjugation field; nouns one plural; particles no forms',(
  const p=cardFromLookup(parseLookup(JSON.stringify({baseForm:'فِي',meaning:'in',partOfSpeech:'particle',plural:'x'}),'x',JSON.parse),{});
  assert.equal(JSON.stringify(p.forms),'{}');assert.equal(p.wordType,'other');
 });
+
+
+test('lookupWordType: proper nouns (names of people, places, God) are nouns, particles stay "other"',async()=>{
+  const {lookupWordType}=await import('./word-lookup.js');
+  assert.equal(lookupWordType({partOfSpeech:'proper noun'}),'noun');
+  assert.equal(lookupWordType({partOfSpeech:'Noun (name of God)'}),'noun');
+  assert.equal(lookupWordType({partOfSpeech:'particle'}),'other');
+  assert.equal(lookupWordType({partOfSpeech:'pronoun'}),'other');
+  assert.equal(lookupWordType({partOfSpeech:'adjective'}),'adjective');
+});

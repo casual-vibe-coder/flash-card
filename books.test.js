@@ -73,3 +73,18 @@ test('notes: eraser removes touched strokes and texts only',()=>{
   r=eraseAt(base,0.9,0.9,0.01);assert.ok(!r.changed);assert.equal(r.notes,base);
   const b=textBox(base.texts[0]);r=eraseAt(base,(b.x0+b.x1)/2,(b.y0+b.y1)/2,0.005);assert.equal(r.notes.texts.length,0);
 });
+
+
+import {addBookWord,removeBookWord,normalizeWords} from './books.js';
+test('book words: add, de-duplicate per page, normalise, remove',()=>{
+  let lib=addBook(emptyLibrary(),{id:'b1',title:'T'});
+  lib=addBookWord(lib,'b1',{ar:' الرَّحْمَن ',en:'The Most Gracious',page:20,cardId:'c1',deck:'d1'});
+  lib=addBookWord(lib,'b1',{ar:'الرَّحْمَن',en:'again',page:20});
+  lib=addBookWord(lib,'b1',{ar:'الرَّحْمَن',en:'other page',page:21});
+  lib=addBookWord(lib,'b1',{ar:'',page:3});
+  lib=addBookWord(lib,'zzz',{ar:'x',page:1});
+  const w=lib.books[0].words; assert.equal(w.length,2); assert.equal(w[0].ar,'الرَّحْمَن'); assert.equal(w[0].page,20); assert.ok(w[0].t>0);
+  assert.deepEqual(normalizeWords('nope'),[]);
+  lib=removeBookWord(lib,'b1',0); assert.equal(lib.books[0].words.length,1); assert.equal(lib.books[0].words[0].page,21);
+  assert.equal(normalizeLibrary(JSON.parse(JSON.stringify(lib))).books[0].words.length,1); // survives save/load
+});

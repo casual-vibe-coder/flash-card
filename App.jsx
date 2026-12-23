@@ -996,6 +996,7 @@ textarea.input{resize:vertical;min-height:110px;line-height:1.7}
 // Avoids threading model as a prop through every screen component.
 let _defaultModel = "openai/gpt-4o-mini";
 let _modelByTag = {}; // per-feature override: tag -> modelId
+const BOOK_READ_MODEL="google/gemini-2.5-flash";
 let _imageModel = "gemini-2.5-flash-image";
 let _orKey = ""; // OpenRouter key — synced from settings
 let _gKey = ""; // Google AI Studio key for Nano Banana image gen — synced from settings
@@ -1014,6 +1015,8 @@ let _autoGenerateImage = false; // opt-in per learning aid; off by default
 const MULTILINGUAL_TAGS=new Set(["flashcard","sentence","vocab","grammar","watchBreakdown","reading","listening","other","regen"]);
 function pickModelForTag(tag){
   if(_modelByTag[tag]) return _modelByTag[tag];
+  // reading vowel marks off a scanned page needs a stronger vision model than the cheap default (a Settings override above still wins)
+  if(tag==="bookRead") return BOOK_READ_MODEL;
   if(_learnerLang!=="English"&&_defaultModel==="openai/gpt-4o-mini"&&MULTILINGUAL_TAGS.has(tag)) return "google/gemini-2.5-flash";
   return _defaultModel;
 }
@@ -2180,8 +2183,12 @@ function DictionarySheet({onClose,decks=[],cardStates={},onAddToFlashcard,trackU
 
 // Book reader: the page line is cropped with a red box on the tapped word; the AI names that word and the full line.
 async function readTappedWord(imageDataUrl,trackFn){
-  const prompt=`This image is ONE line cut from a fully vowelled Arabic textbook page (slivers of the neighbouring lines may show at the top or bottom: ignore them). A RED BOX marks the tapped word, and a small red triangle sits under it. The tapped word is the single word inside the red box; if the box covers two words, choose the one nearest the red triangle.
-Return ONLY JSON: {"word":"the tapped word exactly as printed, with all its vowel marks","line":"the whole line exactly as printed, with vowel marks"}`;
+  const prompt=`This image is ONE line cut from a printed, vowelled Arabic book page (slivers of the neighbouring lines may show at the top or bottom: ignore them). A RED BOX marks the tapped word, and a small red triangle sits under it. The tapped word is the single word inside the red box; if the box covers two words, choose the one nearest the red triangle.
+Copy the word EXACTLY as it is printed. Rules:
+- Reproduce every vowel mark you can actually see (fatha, damma, kasra, sukun, shadda, tanwin) on the letter where it is printed. Look closely at the LAST letter: the case-ending mark (fatha vs damma vs kasra) must match the picture, not what grammar would predict.
+- Never correct, normalise or "fix" the text, and never add a mark that is not printed. If a letter has no mark, leave it bare.
+- Keep attached prefixes and suffixes (و, ف, ب, ل, ال, ـه, ـها, ـهم ...) as part of the word, exactly as printed.
+Return ONLY JSON: {"word":"the tapped word exactly as printed","line":"the whole line exactly as printed, with its vowel marks"}`;
   const raw=await callClaudeVision([{type:"text",text:prompt},{type:"image_url",image_url:{url:imageDataUrl}}],500,"bookRead",trackFn);
   const j=extractJSON(raw); const first=splitArabicTokens(String(j?.word||"")).find(t=>t.word);
   if(!first) throw new Error("Couldn't read that word. Try tapping it again.");
@@ -14307,7 +14314,8 @@ export default function App() {
       const b=booksStore.cached()?.books.find(x=>x.id===activeBookId);
       return b?<BookReader key={b.id} store={booksStore} book={b} onBack={()=>go("books")} onDictionary={()=>_dictOpener&&_dictOpener("")}
         readWord={({image})=>readTappedWord(image,trackUsage)}
-        renderWordPopup={(p,close)=><WordPopup word={p.word} context={p.line} decks={decks} cardStates={cardStates} onClose={close} onAddToFlashcard={addToFlashcard} trackUsage={trackUsage} sourceType="book" sourceName={b.title}/>}/>:null;
+        deckName={id=>decks.find(d=>d.id===id)?.title||""}
+        renderWordPopup={(p,close,onSaved)=><WordPopup word={p.word} context={p.line} decks={decks} cardStates={cardStates} onClose={close} onAddToFlashcard={(deckId,card)=>{addToFlashcard(deckId,card);onSaved&&onSaved(card,deckId);}} trackUsage={trackUsage} sourceType="book" sourceName={b.title}/>}/>:null;
     })(),
     vocabImport:<VocabImportScreen key={vocabTarget?.id||"new"} onBack={()=>{setVocabTarget(null);go("home");}} trackUsage={trackUsage} onSave={saveVocabDeck} targetDeck={vocabTarget} nativeLanguage={learnerLang} cardStates={cardStates}/>,
     capsules:<CapsulesScreen profile={profile} onOpen={(s)=>go(s)} onBack={()=>go("home")}/>,

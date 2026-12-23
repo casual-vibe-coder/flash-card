@@ -23,7 +23,7 @@ export function lookupWordType(data){
  const pos=String(data?.partOfSpeech||'').toLowerCase();
  if(VERB_WORDS.test(pos))return 'verb';
  if(/adj/.test(pos))return 'adjective';
- if(/particle|preposition|conjunction|pronoun|proper|phrase|adverb/.test(pos))return 'other';
+ if(/particle|preposition|conjunction|pronoun|phrase|adverb/.test(pos))return 'other'; // names ("proper noun") are nouns
  return 'noun';
 }
 // Builds the saveable card fields from a lookup. Pure, so it is unit tested.

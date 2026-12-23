@@ -1,11 +1,11 @@
 // Books: upload a PDF (or page photos) → readable pages stored in your Firebase Storage → tap any word to look it up.
 // Screens: BooksScreen (shelf, upload, status lists, wishlist) and BookReader (page viewer + tap-to-read).
 // All cloud access goes through a `store` object so the screens can be previewed/tested without Firebase.
-import React, {useState, useEffect, useRef, useMemo, useCallback} from "react";
-import {ArrowLeft, Plus, X, BookOpen, Trash2, Check, RefreshCw, ChevronRight, ZoomIn, ZoomOut, Upload, Heart, FileText, Pencil, Highlighter, Eraser, Type, Undo2, Redo2, Hand} from "lucide-react";
+import React, {useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback} from "react";
+import {ArrowLeft, Plus, X, BookOpen, Trash2, Check, RefreshCw, ChevronRight, ZoomIn, ZoomOut, Upload, Heart, FileText, Pencil, Highlighter, Eraser, Type, Undo2, Redo2, Hand, ListChecks} from "lucide-react";
 import {ref as sRef, uploadBytes, uploadString, getDownloadURL, deleteObject} from "firebase/storage";
 import {storage, auth} from "./firebase.js";
-import {analyzePage, hitTest, cropRect, emptyNotes, normalizeNotes, strokePath, eraseAt, noteId, notesEmpty, PEN_COLORS, HL_COLORS, PEN_SIZES, HL_SIZES, TEXT_SIZES, FONTS, emptyLibrary, normalizeLibrary, addBook, updateBook, removeBook, booksByShelf, newBookId, STATUSES, STATUS_LABEL} from "./books.js";
+import {analyzePage, hitTest, cropRect, emptyNotes, normalizeNotes, strokePath, eraseAt, noteId, notesEmpty, PEN_COLORS, HL_COLORS, PEN_SIZES, HL_SIZES, TEXT_SIZES, FONTS, emptyLibrary, normalizeLibrary, addBookWord, removeBookWord, addBook, updateBook, removeBook, booksByShelf, newBookId, STATUSES, STATUS_LABEL} from "./books.js";
 
 const lsGet = (k, d) => { try { return localStorage.getItem(k) || d; } catch { return d; } };
 const friendly = e => e?.code === "storage/unauthorized" ? "Firebase refused access to your books folder (storage/unauthorized). Make sure you are signed in to your own account, then tap Retry." : `${e?.message || "Something went wrong"}${e?.code ? " (" + e.code + ")" : ""}`;
@@ -51,6 +51,8 @@ export function makeBooksStore(uid) {
       const p = (async () => { const link = await getDownloadURL(sRef(storage, `${base}/${id}/p${n}.jpg`)); return URL.createObjectURL(await (await viaRelay(link)).blob()); })();
       urlCache.set(k, p); p.catch(() => urlCache.delete(k)); return p;
     },
+    async addWord(id, w) { const cur = await store.load(); return store.save(addBookWord(cur, id, w)); },
+    async removeWord(id, idx) { const cur = await store.load(); return store.save(removeBookWord(cur, id, idx)); },
     async getNotes(id, n) {
       const k = `${id}/${n}`; if (notesCache.has(k)) return notesCache.get(k);
       let v = emptyNotes();
@@ -186,6 +188,18 @@ textarea.bk-txt.edit{pointer-events:auto;z-index:5;background:rgba(255,255,255,.
 .bk-sz{width:34px;height:34px;border-radius:50%;border:none;background:rgba(255,255,255,.1);display:flex;align-items:center;justify-content:center;cursor:pointer;flex-shrink:0}.bk-sz.on{background:#ffb300}
 .bk-sz i{display:block;border-radius:50%;background:#fff}.bk-sz.on i{background:#000}
 .bk-save{font-size:11px;color:rgba(255,255,255,.55);text-align:center;padding-bottom:2px}
+.bk-scroll{touch-action:pan-x pan-y}
+.bk-badge{position:absolute;top:-3px;right:-3px;min-width:17px;height:17px;border-radius:9px;background:#ffb300;color:#000;font-size:10px;font-weight:700;display:flex;align-items:center;justify-content:center;padding:0 4px}
+.bk-sheet-bg{position:absolute;inset:0;z-index:70;background:rgba(0,0,0,.55);display:flex;align-items:flex-end;justify-content:center}
+.bk-sheet{background:#fbf8f3;color:#111;width:100%;max-width:560px;max-height:72%;border-radius:20px 20px 0 0;padding:14px 14px calc(14px + env(safe-area-inset-bottom,0px));display:flex;flex-direction:column}
+.bk-sheet .bk-rbtn{background:rgba(0,0,0,.08);color:#111}
+.bk-wlist{overflow:auto;display:flex;flex-direction:column;gap:6px}
+.bk-wrow{display:flex;align-items:center;gap:8px;background:#fff;border:1px solid #e7e0d6;border-radius:12px;padding:6px 8px}
+.bk-wmain{flex:1;min-width:0;border:none;background:none;text-align:left;cursor:pointer;display:flex;flex-direction:column;gap:2px;padding:4px;color:#111}
+.bk-war{font-size:22px;line-height:1.5;font-family:"Geeza Pro","Noto Naskh Arabic","Traditional Arabic",serif;text-align:right}
+.bk-wen{font-size:12.5px;color:#777;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bk-wpg{font-size:12px;font-weight:700;color:#c4501a;background:#fbe9df;border-radius:100px;padding:3px 9px;flex-shrink:0}
+.bk-wx{border:none;background:none;color:#aaa;cursor:pointer;padding:6px;flex-shrink:0}
 .bk-toast{position:absolute;left:50%;bottom:18px;transform:translateX(-50%);background:rgba(0,0,0,.82);color:#fff;font-size:13px;padding:9px 14px;border-radius:100px;pointer-events:none;line-height:1.3;max-width:88%;text-align:center}
 `;
 
@@ -344,7 +358,7 @@ export function BooksScreen({store, onBack, onOpen}) {
 // ─────────────────────────────── reader ───────────────────────────────
 // readWord({image}) → Promise<{word,line}> asks the AI which word is under the red box.
 // renderWordPopup({word,line},close) → the app's normal word pop-up.
-export function BookReader({store, book, onBack, readWord, renderWordPopup, onDictionary}) {
+export function BookReader({store, book, onBack, readWord, renderWordPopup, onDictionary, deckName}) {
   const [page, setPage] = useState(Math.min(Math.max(1, book.lastPage || 1), book.pageCount || 1));
   const [url, setUrl] = useState(null);
   const [zoom, setZoom] = useState(1);
@@ -354,6 +368,9 @@ export function BookReader({store, book, onBack, readWord, renderWordPopup, onDi
   const [msg, setMsg] = useState("");
   const [popup, setPopup] = useState(null);
   const [jump, setJump] = useState(null);
+  const [words, setWords] = useState(book.words || []);   // words saved from this book
+  const [showWords, setShowWords] = useState(false);
+  const tapT = useRef(null); const lastTap = useRef({t: 0, x: 0, y: 0}); const pinch = useRef(null); const rptrs = useRef(new Map()); const scrollRef = useRef(null); const anchor = useRef(null);
   // annotation
   const [mark, setMark] = useState(false);
   const [tool, setTool] = useState(() => lsGet("bk.tool", "pen"));
@@ -411,7 +428,7 @@ export function BookReader({store, book, onBack, readWord, renderWordPopup, onDi
     if (!hit) { setHl(null); flash("No text there. Tap on a word."); return; }
     setHl(hit.word && {x0: hit.word.x0, x1: hit.word.x1, y0: hit.line.y0, y1: hit.line.y1});
     const key = `${page}:${hit.li}:${hit.wi}`;
-    if (cache.current.has(key)) { setPopup(cache.current.get(key)); return; }
+    if (cache.current.has(key)) { setPopup({...cache.current.get(key), page}); return; }
     setBusy(true);
     try {
       const cr = cropRect(hit.line, img.naturalWidth, img.naturalHeight); const sc = Math.min(2, 1100 / cr.w);
@@ -420,58 +437,50 @@ export function BookReader({store, book, onBack, readWord, renderWordPopup, onDi
       const W = hit.word; g.strokeStyle = "#e00"; g.lineWidth = 3; g.strokeRect((W.x0 - cr.x) * sc - 3, (hit.line.y0 - cr.y) * sc - 3, (W.x1 - W.x0) * sc + 6, (hit.line.y1 - hit.line.y0) * sc + 6);
       g.fillStyle = "#e00"; const mx = ((W.x0 + W.x1) / 2 - cr.x) * sc, by = (hit.line.y1 - cr.y) * sc + 4; g.beginPath(); g.moveTo(mx, by); g.lineTo(mx - 7, by + 11); g.lineTo(mx + 7, by + 11); g.fill();
       const res = await readWord({image: c.toDataURL("image/jpeg", 0.85)});
-      cache.current.set(key, res); setPopup(res);
+      cache.current.set(key, res); setPopup({...res, page});
     } catch (e) { flash(e?.message || "Could not read that word. Try again."); }
     finally { setBusy(false); }
   };
-  const pd = e => { if (mark) return; down.current = {x: e.clientX, y: e.clientY, t: Date.now()}; };
+  // read-mode gestures: tap = look up the word (after a short wait, so a double-tap can zoom instead), swipe = turn page, two fingers = pinch-zoom
+  const pd = e => {
+    if (mark) return; rptrs.current.set(e.pointerId, {x: e.clientX, y: e.clientY});
+    if (rptrs.current.size === 2) { const [a, b2] = [...rptrs.current.values()]; pinch.current = {d0: Math.hypot(a.x - b2.x, a.y - b2.y) || 1, z0: zoom}; down.current = null; clearTimeout(tapT.current); return; }
+    down.current = {x: e.clientX, y: e.clientY, t: Date.now()};
+  };
+  const pm = e => {
+    if (mark || !rptrs.current.has(e.pointerId)) return; rptrs.current.set(e.pointerId, {x: e.clientX, y: e.clientY});
+    if (pinch.current && rptrs.current.size >= 2) { const [a, b2] = [...rptrs.current.values()]; const d = Math.hypot(a.x - b2.x, a.y - b2.y);
+      zoomTo(pinch.current.z0 * d / pinch.current.d0, (a.x + b2.x) / 2, (a.y + b2.y) / 2); }
+  };
   const pu = e => {
-    if (mark) return; const d = down.current; down.current = null; if (!d) return;
+    if (mark) return; rptrs.current.delete(e.pointerId);
+    if (pinch.current) { if (rptrs.current.size < 2) pinch.current = null; down.current = null; return; }
+    const d = down.current; down.current = null; if (!d) return;
     const dx = e.clientX - d.x, dy = e.clientY - d.y;
-    if (Math.abs(dx) < 8 && Math.abs(dy) < 8) { tapAt(e.clientX, e.clientY); return; }
+    if (Math.abs(dx) < 8 && Math.abs(dy) < 8) {
+      const now = Date.now(), L = lastTap.current;
+      if (now - L.t < 320 && Math.hypot(e.clientX - L.x, e.clientY - L.y) < 36) { // double-tap: zoom in on that spot, or back out
+        clearTimeout(tapT.current); lastTap.current = {t: 0, x: 0, y: 0}; setHl(null); zoomTo(zoom > 1.2 ? 1 : 2.4, e.clientX, e.clientY); return;
+      }
+      lastTap.current = {t: now, x: e.clientX, y: e.clientY}; const cx = e.clientX, cy = e.clientY;
+      clearTimeout(tapT.current); tapT.current = setTimeout(() => tapAt(cx, cy), 240); return;
+    }
     if (zoom === 1 && Math.abs(dx) > 70 && Math.abs(dy) < 45) go(dx < 0 ? 1 : -1); // swipe left = next page
   };
-
-  // ── annotation gestures (all in page-width units) ──
-  const pt = e => { const r = pageEl.current.getBoundingClientRect(); return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.width]; };
-  const strokeW = () => (tool === "hl" ? HL_SIZES : PEN_SIZES)[sizeI];
-  const eraseR = () => 0.012 + sizeI * 0.008;
-  const finishText = (t, keep) => { setEditing(null); if (!t) return; const cur = notesRef.current; const rest = cur.texts.filter(x => x.id !== t.id);
-    if (keep && t.s.trim()) commit({...cur, texts: [...rest, t]}); else if (cur.texts.some(x => x.id === t.id)) commit({...cur, texts: rest}); };
-  const mdown = e => {
-    if (notesPage.current !== page) return; e.preventDefault(); ptrs.current.set(e.pointerId, 1);
-    if (ptrs.current.size > 1) { gest.current = null; setLive(null); return; }   // second finger cancels
-    try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
-    const p = pt(e);
-    if (editing) { finishText(editing, true); return; }
-    if (tool === "pen" || tool === "hl") { gest.current = {k: "draw"}; setLive({id: noteId(), t: tool, c: tool === "hl" ? hlC : penC, w: strokeW(), pts: [p]}); }
-    else if (tool === "eraser") { const r = eraseAt(notesRef.current, p[0], p[1], eraseR()); gest.current = {k: "erase", pushed: false}; if (r.changed) { commit(r.notes); gest.current.pushed = true; } }
-    else if (tool === "text") { gest.current = {k: "text", p}; }
+  const onSaved = pp => (card, deckId) => {
+    const w = {ar: card.arabicBase || card.surface || pp.word, en: card.english || "", page: pp.page || page, t: Date.now(), deck: deckId || "", cardId: card.id || ""};
+    setWords(cur => cur.some(x => x.ar === w.ar && x.page === w.page) ? cur : [...cur, w]);
+    store.addWord(book.id, w).catch(() => {});
   };
-  const mmove = e => {
-    const g = gest.current; if (!g || !ptrs.current.has(e.pointerId)) return; const p = pt(e);
-    if (g.k === "draw") { const l = liveRef.current; if (!l) return; const q = l.pts[l.pts.length - 1]; if (Math.hypot(p[0] - q[0], p[1] - q[1]) >= 0.0012) setLive({...l, pts: [...l.pts, p]}); }
-    else if (g.k === "erase") { const r = eraseAt(notesRef.current, p[0], p[1], eraseR()); if (r.changed) { if (!g.pushed) { commit(r.notes); g.pushed = true; } else changed(r.notes); } }
+  const delWord = idx => { setWords(cur => cur.filter((_, i) => i !== idx)); store.removeWord(book.id, idx).catch(() => {}); };
+  // zoom keeps the spot under your fingers (or the middle of the screen) in place
+  const zoomTo = (nz, cx, cy) => {
+    nz = Math.min(4, Math.max(1, Math.round(nz * 20) / 20)); const sc = scrollRef.current; if (!sc) { setZoom(nz); return; }
+    const r = sc.getBoundingClientRect(); const ax = cx ?? r.left + r.width / 2, ay = cy ?? r.top + r.height / 2;
+    anchor.current = {fx: (sc.scrollLeft + ax - r.left) / sc.scrollWidth, fy: (sc.scrollTop + ay - r.top) / sc.scrollHeight, ox: ax - r.left, oy: ay - r.top}; setZoom(nz);
   };
-  const mup = e => {
-    ptrs.current.delete(e.pointerId); const g = gest.current; gest.current = null; if (!g) return;
-    if (g.k === "draw") { const l = liveRef.current; setLive(null); if (l) commit({...notesRef.current, strokes: [...notesRef.current.strokes, l]}); }
-    else if (g.k === "text") { const size = TEXT_SIZES[sizeI]; setEditing({id: noteId(), x: Math.max(0, g.p[0] - 0.01), y: Math.max(0, g.p[1] - size * 0.6), s: "", c: penC, f: font, size}); }
-  };
-  const mcancel = e => { ptrs.current.delete(e.pointerId); gest.current = null; setLive(null); };
-  const textDown = (t, e) => { // existing text: tap = edit, drag = move
-    if (tool !== "text" && tool !== "eraser") return; e.stopPropagation(); e.preventDefault();
-    if (tool === "eraser") { commit({...notesRef.current, texts: notesRef.current.texts.filter(x => x.id !== t.id)}); return; }
-    if (editing) finishText(editing, true);
-    const r = pageEl.current.getBoundingClientRect(); const st = {sx: e.clientX, sy: e.clientY, ox: t.x, oy: t.y, moved: false, pushed: false};
-    const mv = ev => { const dx = ev.clientX - st.sx, dy = ev.clientY - st.sy; if (!st.moved && Math.hypot(dx, dy) < 6) return; st.moved = true;
-      const nt = {...t, x: Math.max(0, st.ox + dx / r.width), y: Math.max(0, st.oy + dy / r.width)}; const cur = notesRef.current; const next = {...cur, texts: cur.texts.map(x => x.id === t.id ? nt : x)};
-      if (!st.pushed) { commit(next); st.pushed = true; } else changed(next); };
-    const up = () => { window.removeEventListener("pointermove", mv); window.removeEventListener("pointerup", up); if (!st.moved) setEditing(notesRef.current.texts.find(x => x.id === t.id) || t); };
-    window.addEventListener("pointermove", mv); window.addEventListener("pointerup", up);
-  };
-
-  const z = d => setZoom(v => Math.min(3, Math.max(1, Math.round((v + d) * 10) / 10)));
+  useLayoutEffect(() => { const a = anchor.current, sc = scrollRef.current; if (!a || !sc) return; anchor.current = null; sc.scrollLeft = a.fx * sc.scrollWidth - a.ox; sc.scrollTop = a.fy * sc.scrollHeight - a.oy; }, [zoom]);
+  const z = d => zoomTo(zoom + d);
   const nat = imgRef.current ? {w: imgRef.current.naturalWidth, h: imgRef.current.naturalHeight} : null;
   return (
     <div className="bk-reader"><style>{BK_CSS}</style>
@@ -481,12 +490,13 @@ export function BookReader({store, book, onBack, readWord, renderWordPopup, onDi
         {mark && <button className="bk-rbtn" onClick={undo} disabled={!undoN} aria-label="Undo"><Undo2 size={16}/></button>}
         {mark && <button className="bk-rbtn" onClick={redo} disabled={!redoN} aria-label="Redo"><Redo2 size={16}/></button>}
         {!mark && <button className="bk-rbtn" onClick={() => { setMark(true); setHl(null); }} aria-label="Annotate this page"><Pencil size={16}/></button>}
+        {!mark && <button className="bk-rbtn" onClick={() => setShowWords(true)} aria-label="Words saved from this book" style={{position: "relative"}}><ListChecks size={16}/>{words.length > 0 && <span className="bk-badge">{words.length}</span>}</button>}
         {!mark && onDictionary && <button className="bk-rbtn" onClick={onDictionary} aria-label="Open the dictionary"><BookOpen size={16}/></button>}
         <button className="bk-rbtn" onClick={() => z(-0.5)} disabled={zoom <= 1} aria-label="Zoom out"><ZoomOut size={16}/></button>
-        <button className="bk-rbtn" onClick={() => z(0.5)} disabled={zoom >= 3} aria-label="Zoom in"><ZoomIn size={16}/></button>
+        <button className="bk-rbtn" onClick={() => z(0.5)} disabled={zoom >= 4} aria-label="Zoom in"><ZoomIn size={16}/></button>
         {mark && <button className="bk-rbtn on" onClick={() => { finishText(editing, true); setMark(false); }} aria-label="Done annotating"><Check size={16}/> Done</button>}
       </div>
-      <div className="bk-scroll" onPointerDown={pd} onPointerUp={pu} onPointerCancel={() => { down.current = null; }}>
+      <div className="bk-scroll" ref={scrollRef} onPointerDown={pd} onPointerMove={pm} onPointerUp={pu} onPointerCancel={e => { rptrs.current.delete(e.pointerId); down.current = null; pinch.current = null; }}>
         <div className="bk-page" ref={pageEl} style={{width: `${zoom * 100}%`, minHeight: url ? undefined : "60vh"}}>
           {url ? <img ref={imgRef} src={url} crossOrigin="anonymous" alt={`Page ${page}`} onLoad={onLoad} draggable={false}/> : <div style={{display: "flex", justifyContent: "center", paddingTop: 80}}><RefreshCw size={22} className="spin" color="#999"/></div>}
           {nat && nat.w > 0 && <svg className="bk-ink" viewBox={`0 0 1 ${nat.h / nat.w}`} preserveAspectRatio="none">
@@ -523,7 +533,21 @@ export function BookReader({store, book, onBack, readWord, renderWordPopup, onDi
           : <form onSubmit={e => { e.preventDefault(); const n = parseInt(jump, 10); if (n >= 1 && n <= total) setPage(n); setJump(null); }}><input autoFocus inputMode="numeric" value={jump} onChange={e => setJump(e.target.value)} onBlur={() => setJump(null)} style={{width: 80, height: 38, borderRadius: 100, border: "none", textAlign: "center", fontSize: 15, background: "#fff", color: "#000"}}/></form>}
         <button className="bk-rbtn" onClick={() => go(1)} disabled={page >= total}>Next <ChevronRight size={16}/></button>
       </div>
-      {popup && renderWordPopup(popup, () => setPopup(null))}
+      {showWords && (
+        <div className="bk-sheet-bg" onClick={e => { if (e.target === e.currentTarget) setShowWords(false); }}><div className="bk-sheet">
+          <div style={{display: "flex", alignItems: "center", marginBottom: 8}}><div style={{fontWeight: 700, fontSize: 17, flex: 1}}>Words from this book <span style={{color: "#888", fontWeight: 500}}>({words.length})</span></div><button className="bk-rbtn" onClick={() => setShowWords(false)} aria-label="Close"><X size={16}/></button></div>
+          {words.length === 0 ? <div style={{padding: "28px 8px", textAlign: "center", color: "#888", fontSize: 14, lineHeight: 1.6}}>No words yet.<br/>Tap a word on a page and choose <b>Add to flashcards</b>. It will be listed here with its page.</div>
+            : <div className="bk-wlist">{[...words.map((w, i) => ({w, i}))].sort((a, b) => a.w.page - b.w.page || a.i - b.i).map(({w, i}) => (
+              <div key={i} className="bk-wrow">
+                <button className="bk-wmain" onClick={() => { setPage(w.page); setShowWords(false); }}>
+                  <span className="bk-war" dir="rtl">{w.ar}</span>
+                  <span className="bk-wen">{w.en || "—"}{deckName && w.deck && deckName(w.deck) ? ` · ${deckName(w.deck)}` : ""}</span>
+                </button>
+                <span className="bk-wpg">p. {w.page}</span>
+                <button className="bk-wx" onClick={() => delWord(i)} aria-label="Remove from this list" title="Remove from this list (the card stays in your deck)"><X size={14}/></button>
+              </div>))}</div>}
+        </div></div>)}
+      {popup && renderWordPopup(popup, () => setPopup(null), onSaved(popup))}
     </div>
   );
 }
