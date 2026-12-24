@@ -2189,10 +2189,19 @@ Copy the word EXACTLY as it is printed. Rules:
 - Never correct, normalise or "fix" the text, and never add a mark that is not printed. If a letter has no mark, leave it bare.
 - Keep attached prefixes and suffixes (و, ف, ب, ل, ال, ـه, ـها, ـهم ...) as part of the word, exactly as printed.
 Return ONLY JSON: {"word":"the tapped word exactly as printed","line":"the whole line exactly as printed, with its vowel marks"}`;
-  const raw=await callClaudeVision([{type:"text",text:prompt},{type:"image_url",image_url:{url:imageDataUrl}}],500,"bookRead",trackFn);
-  const j=extractJSON(raw); const first=splitArabicTokens(String(j?.word||"")).find(t=>t.word);
-  if(!first) throw new Error("Couldn't read that word. Try tapping it again.");
-  return {word:first.text,line:String(j?.line||"").trim()};
+  const ask=(txt,max)=>callClaudeVision([{type:"text",text:txt},{type:"image_url",image_url:{url:imageDataUrl}}],max,"bookRead",trackFn);
+  const raw=await ask(prompt,1500);
+  let j=null; try{ j=extractJSON(raw); }catch{}
+  let first=j?splitArabicTokens(String(j?.word||"")).find(t=>t.word):null;
+  let line=String(j?.line||"").trim();
+  if(!first){
+    // The model answered in plain words instead of JSON (or cut it short): ask once more for just the word, then just the line.
+    const w2=await ask(`${prompt.split("Return ONLY JSON")[0]}Reply with ONLY the single tapped word exactly as printed, with its vowel marks. No JSON, no explanation, no quotes.`,300);
+    first=splitArabicTokens(String(w2||"")).find(t=>t.word)||null;
+    if(first&&!line){ try{ const l2=await ask("This image is ONE line of a printed vowelled Arabic book. Reply with ONLY that whole line exactly as printed, with its vowel marks. Ignore slivers of neighbouring lines. No JSON, no explanation.",500); line=String(l2||"").replace(/[`"{}]/g,"").trim(); }catch{} }
+    if(!first) throw new Error("Couldn't read that word. Try tapping it again. (The AI replied: "+String(raw||w2||"nothing").replace(/\s+/g," ").slice(0,70)+")");
+  }
+  return {word:first.text,line};
 }
 
 // Word lookups are short structured answers; a "reasoning" model (e.g.

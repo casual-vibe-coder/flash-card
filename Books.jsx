@@ -421,14 +421,16 @@ export function BookReader({store, book, onBack, readWord, renderWordPopup, onDi
     try { const c = document.createElement("canvas"); c.width = img.naturalWidth; c.height = img.naturalHeight; const x = c.getContext("2d", {willReadFrequently: true}); x.drawImage(img, 0, 0);
       setLines(analyzePage(x.getImageData(0, 0, c.width, c.height).data, c.width, c.height)); } catch { setLines([]); flash("This page could not be measured for tapping"); }
   };
+  const reqRef = useRef(0); // each tap gets a number; a newer tap makes older, slower reads give up
   const tapAt = async (clientX, clientY) => {
-    const img = imgRef.current; if (!img || !lines || busy) return;
+    const img = imgRef.current; if (!img || !lines) return;
     const r = img.getBoundingClientRect(); const sx = img.naturalWidth / r.width;
     const hit = hitTest(lines, (clientX - r.left) * sx, (clientY - r.top) * sx);
     if (!hit) { setHl(null); flash("No text there. Tap on a word."); return; }
+    const rid = ++reqRef.current;
     setHl(hit.word && {x0: hit.word.x0, x1: hit.word.x1, y0: hit.line.y0, y1: hit.line.y1});
     const key = `${page}:${hit.li}:${hit.wi}`;
-    if (cache.current.has(key)) { setPopup({...cache.current.get(key), page}); return; }
+    if (cache.current.has(key)) { setBusy(false); setPopup({...cache.current.get(key), page}); return; }
     setBusy(true);
     try {
       const cr = cropRect(hit.line, img.naturalWidth, img.naturalHeight); const sc = Math.min(2, 1100 / cr.w);
@@ -437,9 +439,10 @@ export function BookReader({store, book, onBack, readWord, renderWordPopup, onDi
       const W = hit.word; g.strokeStyle = "#e00"; g.lineWidth = 3; g.strokeRect((W.x0 - cr.x) * sc - 3, (hit.line.y0 - cr.y) * sc - 3, (W.x1 - W.x0) * sc + 6, (hit.line.y1 - hit.line.y0) * sc + 6);
       g.fillStyle = "#e00"; const mx = ((W.x0 + W.x1) / 2 - cr.x) * sc, by = (hit.line.y1 - cr.y) * sc + 4; g.beginPath(); g.moveTo(mx, by); g.lineTo(mx - 7, by + 11); g.lineTo(mx + 7, by + 11); g.fill();
       const res = await readWord({image: c.toDataURL("image/jpeg", 0.85)});
-      cache.current.set(key, res); setPopup({...res, page});
-    } catch (e) { flash(e?.message || "Could not read that word. Try again."); }
-    finally { setBusy(false); }
+      cache.current.set(key, res);
+      if (rid === reqRef.current) setPopup({...res, page}); // a newer tap wins: don't pop up an old word
+    } catch (e) { if (rid === reqRef.current) flash(e?.message || "Could not read that word. Try again."); }
+    finally { if (rid === reqRef.current) setBusy(false); }
   };
   // read-mode gestures: tap = look up the word (after a short wait, so a double-tap can zoom instead), swipe = turn page, two fingers = pinch-zoom
   const pd = e => {
@@ -467,6 +470,45 @@ export function BookReader({store, book, onBack, readWord, renderWordPopup, onDi
     }
     if (zoom === 1 && Math.abs(dx) > 70 && Math.abs(dy) < 45) go(dx < 0 ? 1 : -1); // swipe left = next page
   };
+  // ── annotation gestures (all in page-width units) ──
+  const pt = e => { const r = pageEl.current.getBoundingClientRect(); return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.width]; };
+  const strokeW = () => (tool === "hl" ? HL_SIZES : PEN_SIZES)[sizeI];
+  const eraseR = () => 0.012 + sizeI * 0.008;
+  const finishText = (t, keep) => { setEditing(null); if (!t) return; const cur = notesRef.current; const rest = cur.texts.filter(x => x.id !== t.id);
+    if (keep && t.s.trim()) commit({...cur, texts: [...rest, t]}); else if (cur.texts.some(x => x.id === t.id)) commit({...cur, texts: rest}); };
+  const mdown = e => {
+    if (notesPage.current !== page) return; e.preventDefault(); ptrs.current.set(e.pointerId, 1);
+    if (ptrs.current.size > 1) { gest.current = null; setLive(null); return; }   // second finger cancels
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
+    const p = pt(e);
+    if (editing) { finishText(editing, true); return; }
+    if (tool === "pen" || tool === "hl") { gest.current = {k: "draw"}; setLive({id: noteId(), t: tool, c: tool === "hl" ? hlC : penC, w: strokeW(), pts: [p]}); }
+    else if (tool === "eraser") { const r = eraseAt(notesRef.current, p[0], p[1], eraseR()); gest.current = {k: "erase", pushed: false}; if (r.changed) { commit(r.notes); gest.current.pushed = true; } }
+    else if (tool === "text") { gest.current = {k: "text", p}; }
+  };
+  const mmove = e => {
+    const g = gest.current; if (!g || !ptrs.current.has(e.pointerId)) return; const p = pt(e);
+    if (g.k === "draw") { const l = liveRef.current; if (!l) return; const q = l.pts[l.pts.length - 1]; if (Math.hypot(p[0] - q[0], p[1] - q[1]) >= 0.0012) setLive({...l, pts: [...l.pts, p]}); }
+    else if (g.k === "erase") { const r = eraseAt(notesRef.current, p[0], p[1], eraseR()); if (r.changed) { if (!g.pushed) { commit(r.notes); g.pushed = true; } else changed(r.notes); } }
+  };
+  const mup = e => {
+    ptrs.current.delete(e.pointerId); const g = gest.current; gest.current = null; if (!g) return;
+    if (g.k === "draw") { const l = liveRef.current; setLive(null); if (l) commit({...notesRef.current, strokes: [...notesRef.current.strokes, l]}); }
+    else if (g.k === "text") { const size = TEXT_SIZES[sizeI]; setEditing({id: noteId(), x: Math.max(0, g.p[0] - 0.01), y: Math.max(0, g.p[1] - size * 0.6), s: "", c: penC, f: font, size}); }
+  };
+  const mcancel = e => { ptrs.current.delete(e.pointerId); gest.current = null; setLive(null); };
+  const textDown = (t, e) => { // existing text: tap = edit, drag = move
+    if (tool !== "text" && tool !== "eraser") return; e.stopPropagation(); e.preventDefault();
+    if (tool === "eraser") { commit({...notesRef.current, texts: notesRef.current.texts.filter(x => x.id !== t.id)}); return; }
+    if (editing) finishText(editing, true);
+    const r = pageEl.current.getBoundingClientRect(); const st = {sx: e.clientX, sy: e.clientY, ox: t.x, oy: t.y, moved: false, pushed: false};
+    const mv = ev => { const dx = ev.clientX - st.sx, dy = ev.clientY - st.sy; if (!st.moved && Math.hypot(dx, dy) < 6) return; st.moved = true;
+      const nt = {...t, x: Math.max(0, st.ox + dx / r.width), y: Math.max(0, st.oy + dy / r.width)}; const cur = notesRef.current; const next = {...cur, texts: cur.texts.map(x => x.id === t.id ? nt : x)};
+      if (!st.pushed) { commit(next); st.pushed = true; } else changed(next); };
+    const up = () => { window.removeEventListener("pointermove", mv); window.removeEventListener("pointerup", up); if (!st.moved) setEditing(notesRef.current.texts.find(x => x.id === t.id) || t); };
+    window.addEventListener("pointermove", mv); window.addEventListener("pointerup", up);
+  };
+
   const onSaved = pp => (card, deckId) => {
     const w = {ar: card.arabicBase || card.surface || pp.word, en: card.english || "", page: pp.page || page, t: Date.now(), deck: deckId || "", cardId: card.id || ""};
     setWords(cur => cur.some(x => x.ar === w.ar && x.page === w.page) ? cur : [...cur, w]);
@@ -509,7 +551,7 @@ export function BookReader({store, book, onBack, readWord, renderWordPopup, onDi
           {mark && tool !== "hand" && <div className="bk-draw" onPointerDown={mdown} onPointerMove={mmove} onPointerUp={mup} onPointerCancel={mcancel}/>}
           {hl && nat && nat.w > 0 && <div className="bk-hl" style={{left: `${(hl.x0 / nat.w) * 100}%`, top: `${(hl.y0 / nat.h) * 100}%`, width: `${((hl.x1 - hl.x0) / nat.w) * 100}%`, height: `${((hl.y1 - hl.y0) / nat.h) * 100}%`}}/>}
         </div>
-        {(busy || msg) && <div className="bk-toast">{busy ? "Reading the word…" : msg}</div>}
+        {(busy || msg) && <div className="bk-toast">{busy ? "Reading the word… (tap another word to skip)" : msg}</div>}
       </div>
       {mark && <div className="bk-dock">
         <div className="bk-row">
