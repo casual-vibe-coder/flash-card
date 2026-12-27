@@ -1,10 +1,12 @@
 import { useState } from 'react';
 import { WATCH_LEVELS, filterLabel, nextLevel } from './watch-levels.js';
 import { listeningGoal, canonicalGoalLevel } from './watch-goals.js';
-import { progressSummary, timeLabel } from './watch-progress.js';
+import { progressSummary, timeLabel, manualWatchRecord } from './watch-progress.js';
 export function LevelOptions(){return <><option value="all">All levels</option>{WATCH_LEVELS.map(l=><option key={l.id} value={l.id}>{l.label}</option>)}<optgroup label="Overall totals"><option value="cefr:B1">B1 · overall</option><option value="cefr:B2">B2 · overall</option></optgroup><option value="unrated">Unrated</option></>;}
 export default function WatchProgress({progress}){
  const [level,setLevel]=useState('all'),[days,setDays]=useState('all'),[goal,setGoal]=useState('');
+ const [logOpen,setLogOpen]=useState(false),[lg,setLg]=useState({title:'',url:'',levelId:'unrated',minutes:'',date:new Date().toISOString().slice(0,10)});
+ const saveLog=()=>{if(!lg.title.trim()&&!lg.url.trim())return;if(!(Number(lg.minutes)>0))return;progress.save(manualWatchRecord({owner:progress.owner,...lg}));setLg({...lg,title:'',url:'',minutes:''});setLogOpen(false);};
  const summary=progressSummary(progress.records,{level,days:days==='all'?null:Number(days)});
  const selectedGoal=listeningGoal(progress.records,level);
  const goalLevels=level==='all'?WATCH_LEVELS.map(g=>g.id):level==='unrated'?[]:[level];
@@ -35,6 +37,18 @@ export default function WatchProgress({progress}){
    <details style={{marginTop:12}}><summary>When should I try the next level?</summary><p>On three unfamiliar videos with different speakers, listen first without the transcript. Check whether you can explain the main message, recall key details and follow without constant pauses. Try harder material as soon as you are ready; you do not have to finish the hour target first.</p><p>For a practice session: listen → check the Arabic/English breakdown → save useful words or phrases → listen again without the transcript. The hour counter measures exposure, not your test score.</p><a href="https://support.cambridgeenglish.org/hc/en-gb/articles/202838506-Guided-learning-hours" target="_blank" rel="noreferrer">What guided study hours mean</a> · <a href="https://rm.coe.int/1680459f97" target="_blank" rel="noreferrer">CEFR comprehension descriptors</a></details>
   </div>
   <div style={box}><strong>Videos you watched</strong>{summary.videoHistory.map(v=><div key={v.id} style={{padding:'10px 0',borderBottom:'1px solid var(--border)'}}>{v.title||v.id}<div style={{fontSize:12}}>{timeLabel(v.seconds)} listening · {timeLabel(v.ranges.reduce((n,[a,b])=>n+b-a,0))} unique content</div></div>)}</div>
+  <div style={box}>
+   <strong>Watched something else?</strong>
+   <p style={{fontSize:13,margin:'6px 0'}}>Add a video you watched outside the app. No transcript needed. It counts toward your listening hours at the level you choose.</p>
+   {!logOpen?<button className="btn" onClick={()=>setLogOpen(true)}>+ Log a video I watched</button>:<div style={{display:'grid',gap:8}}>
+    <input className="input" placeholder="What I watched (title or short note)" value={lg.title} onChange={e=>setLg({...lg,title:e.target.value})}/>
+    <input className="input" placeholder="Link (optional)" value={lg.url} onChange={e=>setLg({...lg,url:e.target.value})}/>
+    <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
+     <select className="input" aria-label="Level of this video" value={lg.levelId} onChange={e=>setLg({...lg,levelId:e.target.value})}><option value="unrated">Level not sure</option>{WATCH_LEVELS.map(l=><option key={l.id} value={l.id}>{l.label}</option>)}</select>
+     <input className="input" type="number" min="1" max="1440" placeholder="Minutes" aria-label="Minutes watched" style={{width:110}} value={lg.minutes} onChange={e=>setLg({...lg,minutes:e.target.value})}/>
+     <input className="input" type="date" aria-label="Date watched" value={lg.date} onChange={e=>setLg({...lg,date:e.target.value})}/></div>
+    <div style={{display:'flex',gap:8}}><button className="btn btn-primary" disabled={!(Number(lg.minutes)>0)||(!lg.title.trim()&&!lg.url.trim())} onClick={saveLog}>Save</button><button className="btn" onClick={()=>setLogOpen(false)}>Cancel</button></div></div>}
+  </div>
   <small>Levels are AI estimates from transcripts. B1/B2 sub-bands are app labels. Audio clarity and accent are not assessed. A session keeps the estimate it started with.</small>
  </div>;
 }

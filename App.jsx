@@ -10,6 +10,7 @@ import {SCIENCES,SCIENCE_LABEL,SCIENCE_AR,normalizeScience,detectStructure,carry
 import { arabicSearchQuery } from "./watch-search.js";
 import { WATCH_RESOURCES } from "./watch-resources.js";
 import useWatchProgress from "./useWatchProgress.js";
+import QuickNote from "./QuickNote.jsx";
 import WatchProgress, { LevelOptions } from "./WatchProgress.jsx";
 import { PlaybackTracker, createWatchSession, mergeWatchStudyLog, progressSummary, timeLabel } from "./watch-progress.js";
 import { matchesLevel, levelInfo, levelEvidence, assessmentFingerprint, buildLevelPrompt, parseLevelAssessment } from "./watch-levels.js";
@@ -14398,6 +14399,7 @@ export default function App() {
   return (
     <><style>{CSS}</style>
       <ToastContainer/>
+      <QuickNote hidden={showOnboarding||!!dict}/>
       {showSearch&&<GlobalSearch decks={decks} cardStates={cardStates} onClose={()=>setShowSearch(false)} onSelectCard={handleSearchSelect}/>}
       {dict&&<DictionarySheet key={dict.nonce} initialQuery={dict.query} onClose={()=>setDict(null)} decks={decks} cardStates={cardStates} onAddToFlashcard={addToFlashcard} trackUsage={trackUsage}/>}
       {!dict&&!showSearch&&screen!=="bookReader"&&<button className="dict-fab" aria-label="Open the dictionary" title="Dictionary" onClick={()=>setDict({query:"",nonce:Date.now()})}><BookOpen size={20}/></button>}

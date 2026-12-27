@@ -88,3 +88,19 @@ test('book words: add, de-duplicate per page, normalise, remove',()=>{
   lib=removeBookWord(lib,'b1',0); assert.equal(lib.books[0].words.length,1); assert.equal(lib.books[0].words[0].page,21);
   assert.equal(normalizeLibrary(JSON.parse(JSON.stringify(lib))).books[0].words.length,1); // survives save/load
 });
+
+test('roadmap: order within a type, favourite pages, merging the list without duplicates',async()=>{
+  const B=await import('./books.js'); const {ROADMAP_SEED}=await import('./roadmap-seed.js');
+  let lib=B.addBook(B.emptyLibrary(),{id:'x1',title:"Al-Qira'a ar-Rashida 1-3 (Nadwi)",status:'reading',lastPage:40,pageCount:345});
+  let r=B.mergeRoadmap(lib,ROADMAP_SEED); lib=r.lib;
+  assert.equal(r.matched,1); assert.equal(r.added,ROADMAP_SEED.length-1);
+  assert.equal(lib.books.find(b=>b.id==='x1').seg,'reading'); assert.equal(lib.books.find(b=>b.id==='x1').lastPage,40);
+  const again=B.mergeRoadmap(lib,ROADMAP_SEED); assert.equal(again.added,0); assert.equal(again.lib.books.length,lib.books.length);
+  const reading=B.rankedInSeg(lib,'reading'); assert.equal(reading[0].rank,1);
+  const last=reading[reading.length-1]; lib=B.moveInSeg(lib,last.id,'top'); assert.equal(B.rankedInSeg(lib,'reading')[0].id,last.id);
+  const second=B.rankedInSeg(lib,'reading')[1]; lib=B.moveInSeg(lib,second.id,-1); assert.equal(B.rankedInSeg(lib,'reading')[0].id,second.id);
+  assert.equal(B.rankedInSeg(lib,'nahw')[0].rank,1);
+  lib=B.toggleFav(lib,'x1',7); lib=B.toggleFav(lib,'x1',3); assert.deepEqual(lib.books.find(b=>b.id==='x1').favs,[3,7]);
+  lib=B.toggleFav(lib,'x1',3); assert.deepEqual(lib.books.find(b=>b.id==='x1').favs,[7]);
+  assert.equal(B.normalizeLibrary({books:[{id:'q',title:'t',seg:'nonsense',level:'Z9'}]}).books[0].seg,'');
+});

@@ -2,10 +2,11 @@
 // Screens: BooksScreen (shelf, upload, status lists, wishlist) and BookReader (page viewer + tap-to-read).
 // All cloud access goes through a `store` object so the screens can be previewed/tested without Firebase.
 import React, {useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback} from "react";
-import {ArrowLeft, Plus, X, BookOpen, Trash2, Check, RefreshCw, ChevronRight, ZoomIn, ZoomOut, Upload, Heart, FileText, Pencil, Highlighter, Eraser, Type, Undo2, Redo2, Hand, ListChecks} from "lucide-react";
+import {ArrowLeft, Plus, X, BookOpen, Trash2, Check, RefreshCw, ChevronRight, ZoomIn, ZoomOut, Upload, Heart, FileText, Pencil, Highlighter, Eraser, Type, Undo2, Redo2, Hand, ListChecks, ArrowUp, ArrowDown, ChevronsUp, Star, RotateCcw} from "lucide-react";
 import {ref as sRef, uploadBytes, uploadString, getDownloadURL, deleteObject} from "firebase/storage";
 import {storage, auth} from "./firebase.js";
-import {analyzePage, hitTest, cropRect, emptyNotes, normalizeNotes, strokePath, eraseAt, noteId, notesEmpty, PEN_COLORS, HL_COLORS, PEN_SIZES, HL_SIZES, TEXT_SIZES, FONTS, emptyLibrary, normalizeLibrary, addBookWord, removeBookWord, addBook, updateBook, removeBook, booksByShelf, newBookId, STATUSES, STATUS_LABEL} from "./books.js";
+import {analyzePage, hitTest, cropRect, emptyNotes, normalizeNotes, strokePath, eraseAt, noteId, notesEmpty, PEN_COLORS, HL_COLORS, PEN_SIZES, HL_SIZES, TEXT_SIZES, FONTS, emptyLibrary, normalizeLibrary, addBookWord, removeBookWord, addBook, updateBook, removeBook, booksByShelf, newBookId, STATUSES, STATUS_LABEL, SEGMENTS, LEVELS, rankedInSeg, moveInSeg, toggleFav, mergeRoadmap} from "./books.js";
+import {ROADMAP_SEED} from "./roadmap-seed.js";
 
 const lsGet = (k, d) => { try { return localStorage.getItem(k) || d; } catch { return d; } };
 const friendly = e => e?.code === "storage/unauthorized" ? "Firebase refused access to your books folder (storage/unauthorized). Make sure you are signed in to your own account, then tap Retry." : `${e?.message || "Something went wrong"}${e?.code ? " (" + e.code + ")" : ""}`;
@@ -218,10 +219,13 @@ export function BooksScreen({store, onBack, onOpen}) {
   const [prog, setProg] = useState(null);        // {done,total,title}
   const [wish, setWish] = useState(null);        // wishlist form
   const [confirmDel, setConfirmDel] = useState(null);
+  const [edit, setEdit] = useState(null);        // book being edited from the roadmap
+  const landed = useRef(false);
   const fileRef = useRef(null); const stopRef = useRef(false);
   const [tries, setTries] = useState(0); const [slow, setSlow] = useState(false);
   useEffect(() => { let off = false; setErr(""); setSlow(false); const t = setTimeout(() => { if (!off) setSlow(true); }, 7000);
     store.load(tries > 0).then(l => { if (!off) setLib(l); }).catch(e => { if (!off) setErr(friendly(e)); }).finally(() => clearTimeout(t)); return () => { off = true; clearTimeout(t); }; }, [store, tries]);
+  useEffect(() => { if (lib && !landed.current) { landed.current = true; setShelf("roadmap"); } }, [lib]);
   const commit = async next => { setLib(next); try { await store.save(next); } catch (e) { setErr(friendly(e)); } };
 
   const pick = files => { if (!files?.length) return; const f = files[0]; setSheet({files: [...files], title: (f.name || "Book").replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim() || "Book", status: "toread"}); };
@@ -256,9 +260,13 @@ export function BooksScreen({store, onBack, onOpen}) {
   const cycle = b => { const i = STATUSES.indexOf(b.status); commit(updateBook(lib, b.id, {status: STATUSES[(i + 1) % STATUSES.length]})); };
   const saveWish = async () => { if (!wish?.title.trim()) return; const next = addBook(lib, {id: newBookId(), kind: "wish", title: wish.title.trim(), author: wish.author, note: wish.note}); setWish(null); await commit(next); };
 
-  const tabs = [["all", "All"], ...STATUSES.map(s => [s, STATUS_LABEL[s]]), ["wishlist", "Wishlist"]];
+  const statusLabel = b => b.status === "toread" && b.kind === "wish" ? "Wishlist" : STATUS_LABEL[b.status];
+  const hasFile = b => b.kind !== "wish" && (b.uploaded > 0 || !b.uploading);
+  const addList = async () => { const r = mergeRoadmap(lib, ROADMAP_SEED); await commit(r.lib); setErr(""); };
+  const saveEdit = async () => { const e = edit; if (!e?.title.trim()) return; const {id, title, author, seg, level, status, where, link, note} = e; const old = lib.books.find(b => b.id === id); const patch = {title: title.trim(), author, level, status, where, link, note}; if (seg !== old.seg) { patch.seg = seg; patch.rank = 1e6; } setEdit(null); await commit(updateBook(lib, id, patch)); };
+  const tabs = [["roadmap", "Roadmap"], ["all", "All"], ...STATUSES.map(s => [s, STATUS_LABEL[s]]), ["wishlist", "Wishlist"]];
   const shown = !lib ? [] : shelf === "all" ? lib.books.filter(b => b.kind !== "wish") : booksByShelf(lib, shelf);
-  const count = k => !lib ? 0 : k === "all" ? lib.books.filter(b => b.kind !== "wish").length : booksByShelf(lib, k).length;
+  const count = k => !lib ? 0 : k === "roadmap" ? lib.books.filter(b => b.seg).length : k === "all" ? lib.books.filter(b => b.kind !== "wish").length : booksByShelf(lib, k).length;
   if (!lib) return (
     <div className="bk-wrap"><style>{BK_CSS}</style>
       <div className="bk-head"><button className="btn btn-ghost" onClick={onBack} aria-label="Back" style={{width:36,height:36}}><ArrowLeft size={16}/></button><h1>My Books</h1></div>
@@ -285,6 +293,41 @@ export function BooksScreen({store, onBack, onOpen}) {
       <div className="bk-tabs">{tabs.map(([k, l]) => <button key={k} className="chip" onClick={() => setShelf(k)} style={shelf === k ? {background: "var(--accent)", color: "#fff", borderColor: "var(--accent)"} : {}}>{l}{lib ? ` · ${count(k)}` : ""}</button>)}</div>
       {err && <div role="alert" style={{margin: "0 16px 8px", padding: "9px 12px", borderRadius: "var(--rs)", background: "var(--weak-bg)", color: "var(--weak)", fontSize: 13}}>{err}</div>}
       {!lib && !err ? <div style={{display: "flex", justifyContent: "center", padding: 40}}><RefreshCw size={20} className="spin" color="var(--accent)"/></div>
+        : shelf === "roadmap" ? (
+          <div style={{padding: "4px 16px 90px"}}>
+            {!lib.books.some(b => b.seg) && <div style={{background: "var(--surface)", border: "1.5px solid var(--border)", borderRadius: "var(--r)", padding: 16, marginBottom: 12, textAlign: "center"}}>
+              <div style={{fontWeight: 700, marginBottom: 6}}>Your reading roadmap</div>
+              <div style={{fontSize: 13, color: "var(--text2)", lineHeight: 1.5, marginBottom: 12}}>Every book on your list, sorted by type and level, with you choosing the order. Books you don't have a file for stay as notes you can update.</div>
+              <button className="btn btn-primary" style={{padding: "11px 22px", borderRadius: 100, fontSize: 14}} onClick={addList}>Add my {ROADMAP_SEED.length} books</button></div>}
+            {lib.books.some(b => b.seg) && (() => { const next = SEGMENTS.map(([k, l]) => [l, rankedInSeg(lib, k).find(b => b.status !== "done")]).filter(x => x[1]); return next.length ? <div style={{background: "var(--accent-bg, var(--surface2))", borderRadius: "var(--r)", padding: "10px 12px", marginBottom: 14}}>
+              <div style={{fontSize: 11.5, fontWeight: 700, letterSpacing: .5, color: "var(--text3)", textTransform: "uppercase", marginBottom: 6}}>Next up</div>
+              {next.map(([l, b]) => <div key={b.id} style={{fontSize: 13, padding: "2px 0"}}><b style={{color: "var(--accent)"}}>{l}</b> · {b.title}{b.status === "reading" ? " (reading)" : ""}</div>)}</div> : null; })()}
+            {SEGMENTS.map(([k, l]) => { const list = rankedInSeg(lib, k); if (!list.length) return null; const dn = list.filter(b => b.status === "done").length;
+              return <div key={k} style={{marginBottom: 16}}>
+                <div style={{display: "flex", alignItems: "baseline", gap: 8, margin: "4px 2px 6px"}}><div style={{fontWeight: 700, fontSize: 15}}>{l}</div><div style={{fontSize: 12, color: "var(--text3)"}}>{dn} of {list.length} done</div></div>
+                {list.map((b, i) => (
+                  <div key={b.id} style={{display: "flex", gap: 8, alignItems: "center", background: "var(--surface)", border: "1.5px solid " + (b.status === "reading" ? "var(--accent)" : "var(--border)"), borderRadius: "var(--rs)", padding: "9px 10px", marginBottom: 6, opacity: b.status === "done" ? .6 : 1}}>
+                    <div style={{width: 22, textAlign: "center", fontWeight: 700, color: "var(--text3)", fontSize: 13}}>{i + 1}</div>
+                    <div style={{flex: 1, minWidth: 0, cursor: "pointer"}} onClick={() => hasFile(b) ? onOpen(b.id) : setEdit({...b})}>
+                      <div style={{fontWeight: 600, fontSize: 13.5, lineHeight: 1.3}}>{b.title}</div>
+                      <div style={{display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap", marginTop: 3}}>
+                        {b.level && <span style={{fontSize: 10.5, fontWeight: 700, padding: "1px 7px", borderRadius: 100, background: "var(--surface2)", color: "var(--text2)"}}>{b.level}</span>}
+                        <button className="chip" style={{minHeight: 22, padding: "1px 9px", fontSize: 11}} onClick={e => { e.stopPropagation(); commit(updateBook(lib, b.id, {status: STATUSES[(STATUSES.indexOf(b.status) + 1) % STATUSES.length]})); }}>{statusLabel(b)}</button>
+                        {hasFile(b) && b.pageCount > 0 && <span style={{fontSize: 11, color: "var(--text3)"}}>p.{b.lastPage}/{b.pageCount}</span>}
+                        {!hasFile(b) && <span style={{fontSize: 11, color: "var(--text3)"}}>no file yet</span>}
+                      </div>
+                      {b.where && <div style={{fontSize: 12, color: "var(--text2)", marginTop: 3}}>📍 {b.where}</div>}
+                    </div>
+                    <div style={{display: "flex", flexDirection: "column", gap: 2}}>
+                      <button className="btn btn-ghost" aria-label="Read this next" disabled={i === 0} onClick={() => commit(moveInSeg(lib, b.id, "top"))} style={{width: 28, height: 24, opacity: i === 0 ? .25 : 1}}><ChevronsUp size={14}/></button>
+                      <button className="btn btn-ghost" aria-label="Move up" disabled={i === 0} onClick={() => commit(moveInSeg(lib, b.id, -1))} style={{width: 28, height: 24, opacity: i === 0 ? .25 : 1}}><ArrowUp size={14}/></button>
+                      <button className="btn btn-ghost" aria-label="Move down" disabled={i === list.length - 1} onClick={() => commit(moveInSeg(lib, b.id, 1))} style={{width: 28, height: 24, opacity: i === list.length - 1 ? .25 : 1}}><ArrowDown size={14}/></button>
+                    </div>
+                    <button className="btn btn-ghost" aria-label="Edit" onClick={() => setEdit({...b})} style={{width: 30, height: 30}}><Pencil size={14}/></button>
+                  </div>))}
+              </div>; })}
+            {lib.books.some(b => b.seg) && <button className="chip" style={{marginTop: 4}} onClick={addList}>Add any missing books from my list</button>}
+          </div>)
         : shelf === "wishlist" ? (
           <div style={{padding: "4px 16px 90px"}}>
             {shown.length === 0 && <div className="bk-empty">Books you want to get, read or find. Add the title, author and where to find it.</div>}
@@ -323,7 +366,7 @@ export function BooksScreen({store, onBack, onOpen}) {
               </div>
             </div>))}</div>}
       <input ref={fileRef} type="file" accept=".pdf,application/pdf,image/*" multiple hidden onChange={e => { const f = e.target.files; const wid = e.target.dataset.wish; const rid = e.target.dataset.resume; e.target.dataset.wish = ""; e.target.dataset.resume = ""; if (f?.length && rid) { runUpload({files: [...f], id: rid, resume: true}); e.target.value = ""; return; } if (f?.length) { pick(f); if (wid) setSheet(s => s && {...s, wishId: wid, title: lib.books.find(b => b.id === wid)?.title || s.title}); } e.target.value = ""; }}/>
-      {shelf === "wishlist"
+      {shelf === "wishlist" || shelf === "roadmap"
         ? <button className="bk-fab" onClick={() => setWish({title: "", author: "", note: ""})}><Plus size={16}/> Add to wishlist</button>
         : <button className="bk-fab" onClick={() => fileRef.current?.click()}><Plus size={16}/> Add a book</button>}
       {sheet && (
@@ -334,6 +377,27 @@ export function BooksScreen({store, onBack, onOpen}) {
           <div className="seg">{STATUSES.map(s => <button key={s} className={`seg-opt${sheet.status === s ? " on" : ""}`} onClick={() => setSheet({...sheet, status: s})}>{STATUS_LABEL[s]}</button>)}</div>
           <div style={{fontSize: 12, color: "var(--text3)", lineHeight: 1.55}}>Each page is saved as a picture in your own account, so it works on your phone and computer. A long book takes a few minutes: I keep your screen awake while it uploads. If it ever stops, the book stays on your shelf and you can tap Resume. This uses no AI credits.</div>
           <button className="btn btn-primary" style={{padding: 13, borderRadius: "var(--rs)", fontSize: 14}} onClick={startUpload}>Add book</button>
+        </div></div>)}
+      {edit && (
+        <div className="overlay" onClick={e => { if (e.target === e.currentTarget) setEdit(null); }}><div className="drawer" style={{display: "flex", flexDirection: "column", gap: 10, maxHeight: "88vh", overflowY: "auto"}}>
+          <div style={{fontWeight: 700, fontSize: 17}}>{edit.title || "Book"}</div>
+          <input className="input" placeholder="Title" value={edit.title} onChange={e => setEdit({...edit, title: e.target.value})}/>
+          <input className="input" placeholder="Author" value={edit.author} onChange={e => setEdit({...edit, author: e.target.value})}/>
+          <div style={{fontSize: 11.5, color: "var(--text3)"}}>Type</div>
+          <div style={{display: "flex", flexWrap: "wrap", gap: 6}}>{SEGMENTS.map(([k, l]) => <button key={k} className="chip" onClick={() => setEdit({...edit, seg: k})} style={edit.seg === k ? {background: "var(--accent)", color: "#fff", borderColor: "var(--accent)"} : {}}>{l}</button>)}</div>
+          <div style={{fontSize: 11.5, color: "var(--text3)"}}>Level</div>
+          <div style={{display: "flex", flexWrap: "wrap", gap: 6}}>{LEVELS.map(v => <button key={v} className="chip" onClick={() => setEdit({...edit, level: v})} style={edit.level === v ? {background: "var(--accent)", color: "#fff", borderColor: "var(--accent)"} : {}}>{v}</button>)}</div>
+          <div className="seg">{STATUSES.map(st => <button key={st} className={`seg-opt${edit.status === st ? " on" : ""}`} onClick={() => setEdit({...edit, status: st})}>{st === "toread" && edit.kind === "wish" ? "Wishlist" : STATUS_LABEL[st]}</button>)}</div>
+          <input className="input" placeholder="Where I am (page, chapter, lesson)" value={edit.where} onChange={e => setEdit({...edit, where: e.target.value})}/>
+          <input className="input" placeholder="Link: where to get it" value={edit.link} onChange={e => setEdit({...edit, link: e.target.value})}/>
+          <textarea className="input" rows={2} placeholder="Notes" value={edit.note} onChange={e => setEdit({...edit, note: e.target.value})} style={{resize: "vertical"}}/>
+          {edit.why && <div style={{fontSize: 12, color: "var(--text3)", lineHeight: 1.5}}>Why it's here: {edit.why}</div>}
+          {edit.link && /^https?:\/\//.test(edit.link) && <a href={edit.link} target="_blank" rel="noreferrer" style={{fontSize: 13, color: "var(--accent)", wordBreak: "break-all"}}>Open link</a>}
+          <button className="btn btn-primary" style={{padding: 13, borderRadius: "var(--rs)", fontSize: 14}} onClick={saveEdit}>Save</button>
+          <div style={{display: "flex", gap: 8}}>
+            {edit.kind === "wish" && <button className="btn" style={{flex: 1, background: "var(--surface2)", color: "var(--text)", padding: 10, borderRadius: "var(--rs)", fontSize: 13}} onClick={() => { const f = fileRef.current; f.dataset.wish = edit.id; setEdit(null); f.click(); }}><Upload size={13}/> I have it, upload</button>}
+            {edit.kind !== "wish" && <button className="btn" style={{flex: 1, background: "var(--surface2)", color: "var(--text)", padding: 10, borderRadius: "var(--rs)", fontSize: 13}} onClick={async () => { const id = edit.id; setEdit(null); await commit(updateBook(lib, id, {lastPage: 1})); }}><RotateCcw size={13}/> Start over</button>}
+          </div>
         </div></div>)}
       {wish && (
         <div className="overlay" onClick={e => { if (e.target === e.currentTarget) setWish(null); }}><div className="drawer" style={{display: "flex", flexDirection: "column", gap: 10}}>
@@ -370,6 +434,8 @@ export function BookReader({store, book, onBack, readWord, renderWordPopup, onDi
   const [jump, setJump] = useState(null);
   const [words, setWords] = useState(book.words || []);   // words saved from this book
   const [showWords, setShowWords] = useState(false);
+  const [favs, setFavs] = useState(book.favs || []);      // favourite pages
+  const [showFavs, setShowFavs] = useState(false);
   const tapT = useRef(null); const lastTap = useRef({t: 0, x: 0, y: 0}); const pinch = useRef(null); const rptrs = useRef(new Map()); const scrollRef = useRef(null); const anchor = useRef(null);
   // annotation
   const [mark, setMark] = useState(false);
@@ -532,6 +598,8 @@ export function BookReader({store, book, onBack, readWord, renderWordPopup, onDi
         {mark && <button className="bk-rbtn" onClick={undo} disabled={!undoN} aria-label="Undo"><Undo2 size={16}/></button>}
         {mark && <button className="bk-rbtn" onClick={redo} disabled={!redoN} aria-label="Redo"><Redo2 size={16}/></button>}
         {!mark && <button className="bk-rbtn" onClick={() => { setMark(true); setHl(null); }} aria-label="Annotate this page"><Pencil size={16}/></button>}
+        {!mark && <button className="bk-rbtn" onClick={() => { const next = favs.includes(page) ? favs.filter(x => x !== page) : [...favs, page].sort((a, b) => a - b); setFavs(next); store.patchBook(book.id, {favs: next}).catch(() => {}); flash(favs.includes(page) ? "Removed from favourite pages" : "Page " + page + " saved as a favourite"); }} aria-label="Favourite this page"><Star size={16} fill={favs.includes(page) ? "#f5b50a" : "none"} color={favs.includes(page) ? "#f5b50a" : "#fff"}/></button>}
+        {!mark && favs.length > 0 && <button className="bk-rbtn" onClick={() => setShowFavs(true)} aria-label="Favourite pages" style={{minWidth: 0, padding: "0 10px", fontSize: 12.5}}>{favs.length}</button>}
         {!mark && <button className="bk-rbtn" onClick={() => setShowWords(true)} aria-label="Words saved from this book" style={{position: "relative"}}><ListChecks size={16}/>{words.length > 0 && <span className="bk-badge">{words.length}</span>}</button>}
         {!mark && onDictionary && <button className="bk-rbtn" onClick={onDictionary} aria-label="Open the dictionary"><BookOpen size={16}/></button>}
         <button className="bk-rbtn" onClick={() => z(-0.5)} disabled={zoom <= 1} aria-label="Zoom out"><ZoomOut size={16}/></button>
@@ -588,6 +656,13 @@ export function BookReader({store, book, onBack, readWord, renderWordPopup, onDi
                 <span className="bk-wpg">p. {w.page}</span>
                 <button className="bk-wx" onClick={() => delWord(i)} aria-label="Remove from this list" title="Remove from this list (the card stays in your deck)"><X size={14}/></button>
               </div>))}</div>}
+        </div></div>)}
+      {showFavs && (
+        <div className="bk-sheet-bg" onClick={e => { if (e.target === e.currentTarget) setShowFavs(false); }}><div className="bk-sheet">
+          <div style={{display: "flex", alignItems: "center", marginBottom: 8}}><div style={{fontWeight: 700, fontSize: 17, flex: 1}}>Favourite pages <span style={{color: "#888", fontWeight: 500}}>({favs.length})</span></div><button className="bk-rbtn" onClick={() => setShowFavs(false)} aria-label="Close"><X size={16}/></button></div>
+          <div className="bk-wlist">{favs.map(n => (
+            <div key={n} className="bk-wrow"><button className="bk-wmain" onClick={() => { setPage(n); setShowFavs(false); }}><span className="bk-wen" style={{fontSize: 15}}>Page {n}</span></button>
+              <button className="bk-wx" onClick={() => { const next = favs.filter(x => x !== n); setFavs(next); store.patchBook(book.id, {favs: next}).catch(() => {}); if (!next.length) setShowFavs(false); }} aria-label="Remove favourite"><X size={14}/></button></div>))}</div>
         </div></div>)}
       {popup && renderWordPopup(popup, () => setPopup(null), onSaved(popup))}
     </div>

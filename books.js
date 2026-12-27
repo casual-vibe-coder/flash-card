@@ -21,6 +21,42 @@ export function addBookWord(lib,id,w){
 }
 export const removeBookWord=(lib,id,idx)=>normalizeLibrary({books:lib.books.map(b=>b.id===id?{...b,words:normalizeWords(b.words).filter((_,i)=>i!==idx)}:b)});
 
+// ---------- roadmap: type (segment), level, order, favourite pages ----------
+export const SEGMENTS=[['reading','Reading'],['course','Courses'],['nahw','Nahw'],['sarf','Sarf'],['balagha','Balagha'],['reference','Reference'],['sciences','Islamic sciences']];
+export const SEG_KEYS=SEGMENTS.map(x=>x[0]);
+export const LEVELS=['A2-B1','B1','B2','B2-C1','C1','C1-C2'];
+export const normalizeFavs=raw=>[...new Set((Array.isArray(raw)?raw:[]).map(n=>Number.parseInt(n,10)).filter(n=>n>=1&&n<=5000))].sort((a,b)=>a-b);
+// the books of one type, in the order you chose (then by level, then by when they were added)
+export function rankedInSeg(lib,seg){
+  return lib.books.filter(b=>(b.seg||'')===seg).sort((a,b)=>(a.rank||1e9)-(b.rank||1e9)||LEVELS.indexOf(a.level)-LEVELS.indexOf(b.level)||(a.addedAt||0)-(b.addedAt||0));
+}
+// renumber a type's books 1..n in the given id order
+const renumber=(lib,ids)=>normalizeLibrary({books:lib.books.map(b=>{const i=ids.indexOf(b.id);return i<0?b:{...b,rank:i+1};})});
+export function moveInSeg(lib,id,dir){            // dir: -1 up, +1 down, 'top' = read next
+  const b=lib.books.find(x=>x.id===id); if(!b||!b.seg) return lib;
+  const ids=rankedInSeg(lib,b.seg).map(x=>x.id); const i=ids.indexOf(id);
+  if(dir==='top'){ids.splice(i,1);ids.unshift(id);}
+  else{const j=i+dir; if(j<0||j>=ids.length) return lib; [ids[i],ids[j]]=[ids[j],ids[i]];}
+  return renumber(lib,ids);
+}
+export function toggleFav(lib,id,page){
+  return normalizeLibrary({books:lib.books.map(b=>{ if(b.id!==id) return b; const f=normalizeFavs(b.favs); return {...b,favs:f.includes(page)?f.filter(x=>x!==page):[...f,page]}; })});
+}
+const keyOf=t=>String(t||'').toLowerCase().replace(/[^a-z0-9\u0600-\u06ff]+/g,'');
+// Adds the roadmap list to the shelf without duplicating anything: a title already on the shelf (by its 'match' words)
+// only receives its type, level and order. Returns {lib, added, matched}.
+export function mergeRoadmap(lib,seed){
+  let cur=lib,added=0,matched=0;
+  for(const s of seed){
+    const mk=keyOf(s.match||s.title);
+    const have=cur.books.find(b=>keyOf(b.title)===keyOf(s.title)||keyOf(b.title).includes(mk)||(s.alt&&keyOf(b.title).includes(keyOf(s.alt))));
+    const meta={seg:s.seg,level:s.level,rank:s.rank,why:s.why||'',author:s.author||undefined,link:s.link||undefined};
+    if(have){ matched++; const patch={}; for(const k of ['seg','level','rank','why']) if(!have[k]) patch[k]=meta[k]; cur=updateBook(cur,have.id,patch); }
+    else{ added++; cur=addBook(cur,{id:newBookId(),kind:'wish',title:s.title,author:s.author||'',link:s.link||'',note:s.note||'',seg:s.seg,level:s.level,rank:s.rank,why:s.why||'',status:s.status||'toread'}); }
+  }
+  return {lib:cur,added,matched};
+}
+
 // ---------- library ----------
 export const emptyLibrary=()=>({v:1,books:[]});
 export const newBookId=()=>'b'+Date.now().toString(36)+Math.random().toString(36).slice(2,6);
@@ -29,6 +65,7 @@ export function normalizeLibrary(raw){
   return {v:1,books:books.filter(b=>b&&typeof b.id==='string'&&b.id).map(b=>({
     id:b.id,kind:b.kind==='wish'?'wish':'book',title:String(b.title||'Untitled'),author:String(b.author||''),note:String(b.note||''),link:String(b.link||''),
     status:STATUSES.includes(b.status)?b.status:'toread',pageCount:Number.parseInt(b.pageCount,10)||0,lastPage:Number.parseInt(b.lastPage,10)||1,
+    seg:SEG_KEYS.includes(b.seg)?b.seg:'',level:LEVELS.includes(b.level)?b.level:'',rank:Number(b.rank)||0,where:String(b.where||'').slice(0,200),favs:normalizeFavs(b.favs),why:String(b.why||'').slice(0,300),
     uploaded:Number.parseInt(b.uploaded,10)||0,words:normalizeWords(b.words),srcName:String(b.srcName||''),srcSize:Number(b.srcSize)||0,pageW:Number(b.pageW)||0,pageH:Number(b.pageH)||0,addedAt:Number(b.addedAt)||0,uploading:!!b.uploading}))};
 }
 export const addBook=(lib,b)=>normalizeLibrary({books:[...lib.books,{status:'toread',addedAt:Date.now(),...b}]});

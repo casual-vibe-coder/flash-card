@@ -65,3 +65,10 @@ export function progressSummary(records,{level='all',days=null,now=Date.now()}={
 export function watchStudyEntries(records){return mergeRecords(records).filter(r=>r.kind==='session').flatMap(record=>Object.entries(record.days||{}).filter(([,day])=>day.seconds>0).map(([date,day])=>({id:'watch:'+record.id+':'+date,date,ts:record.updatedAt,type:'app',module:'listening',subtype:'watch-verified',minutes:day.seconds/60,videoId:record.videoId,levelId:record.levelId})));}
 export function mergeWatchStudyLog(log,records){return {...log,entries:[...(log.entries||[]).filter(e=>e.subtype!=='watch-verified'),...watchStudyEntries(records)]};}
 export const timeLabel = seconds => {const n=Math.floor(Math.max(0,seconds||0));return n>=3600?`${Math.floor(n/3600)}h ${Math.floor(n%3600/60)}m`:`${Math.floor(n/60)}m ${n%60}s`;};
+
+// A video watched somewhere else (no transcript): saved as a normal listening session so it counts toward hours and levels.
+export function manualWatchRecord({owner,title,url='',levelId='unrated',minutes,date,now=Date.now()}){
+ const mins=Math.max(1,Math.min(1440,Math.round(Number(minutes)||0))),secs=mins*60,day=/^\d{4}-\d{2}-\d{2}$/.test(date||'')?date:new Date(now).toISOString().slice(0,10);
+ const id='manual-'+now.toString(36)+Math.random().toString(36).slice(2,6),at=Date.parse(day+'T12:00:00Z')||now;
+ return {kind:'session',version:1,id,owner,videoId:'manual:'+id,title:String(title||'').trim().slice(0,250)||'Video I watched',url:String(url||'').slice(0,500),manual:true,levelId,assessmentId:null,confidence:null,startedAt:at,updatedAt:at,seconds:secs,mediaSeconds:secs,days:{[day]:{seconds:secs,mediaSeconds:secs,ranges:[[0,secs]]}},comprehension:null};
+}
