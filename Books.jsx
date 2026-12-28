@@ -357,6 +357,11 @@ export function BooksScreen({store, onBack, onOpen}) {
                     : <><div style={{fontSize: 11.5, color: "var(--weak)", fontWeight: 600}}>Paused · {b.uploaded || 0}{b.pageCount ? " of " + b.pageCount : ""} pages saved</div>
                       <button className="chip" style={{minHeight: 28, padding: "3px 12px", fontSize: 12, background: "var(--accent)", color: "#fff", borderColor: "var(--accent)", alignSelf: "flex-start"}} onClick={e => { e.stopPropagation(); const f = fileRef.current; f.dataset.resume = b.id; f.click(); }}><Upload size={12}/> Resume</button></>}</>}
                 {b.pageCount > 0 && !b.uploading && <><div className="bk-bar"><i style={{width: `${Math.min(100, Math.round((b.lastPage / b.pageCount) * 100))}%`}}/></div><div style={{fontSize: 11.5, color: "var(--text3)"}}>page {b.lastPage} of {b.pageCount}</div></>}
+                {(b.favs || []).length > 0 && !b.uploading && <div style={{display: "flex", gap: 4, flexWrap: "wrap", alignItems: "center"}}>
+                  <Star size={12} fill="#f5b50a" color="#f5b50a"/>
+                  {b.favs.slice(0, 5).map(p => <button key={p} className="chip" title={"Open at page " + p} style={{minHeight: 24, padding: "2px 8px", fontSize: 11.5}} onClick={async e => { e.stopPropagation(); await commit(updateBook(lib, b.id, {lastPage: p})); onOpen(b.id); }}>p.{p}</button>)}
+                  {b.favs.length > 5 && <span style={{fontSize: 11, color: "var(--text3)"}}>+{b.favs.length - 5}</span>}
+                </div>}
                 <div style={{display: "flex", gap: 6, alignItems: "center"}}>
                   <button className="chip" style={{minHeight: 26, padding: "3px 10px", fontSize: 11.5}} onClick={e => { e.stopPropagation(); cycle(b); }} title="Tap to change">{STATUS_LABEL[b.status]}</button>
                   <span style={{flex: 1}}/>
