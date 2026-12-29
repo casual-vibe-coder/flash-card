@@ -26,6 +26,7 @@ import { indexCards, mergeDeckCards } from "./card-merge.js";
 import { STYLES, styleById, buildStyleBlock, normalizeMix, DEFAULT_MIX, WEIGHT_LABELS, SENTENCE_LENGTHS, sentenceSpec } from "./writing-styles.js";
 import { emptyGame, levelInfo as gameLevelInfo, collectWord, award, QUEST_TARGET, XP } from "./watch-game.js";
 import { smartWordPool } from "./practice-words.js";
+import { pickWords, learnedPool as learnedWordPool, normFocus, sampleText } from "./content-focus.js";
 import { settingsPatch, mergeCloudSettings } from "./settings-sync.js";
 import { posKey, newerPos, resumeFrom } from "./watch-position.js";
 import { doc, getDoc, setDoc, updateDoc, deleteDoc, deleteField, collection, getDocs, runTransaction } from "firebase/firestore";
@@ -625,6 +626,7 @@ const TAG_TO_IMAGE_MODEL = {
 // screen) — mirrors the settings values, like the other module-level config.
 const STYLE_FILES = import.meta.glob("./style-guides/*.md",{query:"?raw",import:"default",eager:true});
 const STYLE_DEFAULTS = Object.fromEntries(Object.entries(STYLE_FILES).map(([p,t])=>[p.replace(/^.*\//,"").replace(/\.md$/,""),t]));
+let _contentFocus = "blended"; // "blended" | "recent": which words generated content leans on (Settings)
 let _learnerLang = "English"; // language glosses/translations are written in
 let _styleId = "";            // legacy single-author choice
 let _styleMix = null;         // {bayna,nadawi,madinah}: 0-3 weights (null = default blend)
@@ -1497,8 +1499,8 @@ async function generateImmersionDefinition(card, cardStates, trackFn) {
   // Same "pull from what the learner already knows" pool as the sentence
   // generator (generate()/generateAid()) — the whole point of immersion mode
   // is explaining something new using words that are already familiar.
-  const learnedPool = Object.values(cardStates).flat().filter(c => c.status === "known" || c.status === "weak");
-  const learnedSample = [...learnedPool].sort(() => Math.random() - 0.5).slice(0, 60).map(c => c.arabicBase).join("، ");
+  const learnedPool=learnedWordPool(cardStates,_contentFocus);
+  const learnedSample = sampleText(pickWords(learnedPool,60,_contentFocus),_contentFocus);
   const isGrammar = card.wordType === "grammar";
   let prompt;
   if (isGrammar) {
@@ -4013,6 +4015,12 @@ function WritingStylePanel({local,set,workingLevel}) {
         {SENTENCE_LENGTHS.map(l=><button key={l.id} className={`chip ${(local.sentenceLength||"short")===l.id?"chip-on":""}`} onClick={()=>set("sentenceLength",l.id)}>{l.label}</button>)}
       </div>
       <div style={{fontSize:11.5,color:"var(--text3)",marginBottom:12}}>Used for the sentence on each flashcard: {sentenceSpec(local.sentenceLength||"short")}.</div>
+      <div style={label}>Which of your words generated content uses</div>
+      <div style={{display:"flex",gap:6,flexWrap:"wrap",marginBottom:6}}>
+        <button className={`chip ${normFocus(local.contentFocus)==="blended"?"chip-on":""}`} onClick={()=>set("contentFocus","blended")}>Blended (default)</button>
+        <button className={`chip ${normFocus(local.contentFocus)==="recent"?"chip-on":""}`} onClick={()=>set("contentFocus","recent")}>Newest words first</button>
+      </div>
+      <div style={{fontSize:11.5,color:"var(--text3)",marginBottom:12,lineHeight:1.5}}>{normFocus(local.contentFocus)==="recent"?"Sentences, reading, listening and conversations lean on the words you added most recently — even ones you haven't reviewed yet — whenever they fit naturally. Some sentences won't use them if it would sound forced.":"A fresh random mix of the words you know, for the best variety of natural sentences."}</div>
       {STYLES.map(st=>(
         <details key={st.id} style={{marginTop:6}}>
           <summary style={{cursor:"pointer",fontSize:13,fontWeight:600}}>Edit the {st.label} guide {overrides[st.id]?.trim()?"· edited":""}</summary>
@@ -5343,8 +5351,8 @@ function StudyScreen({cards,currentIndex,onSwipe,onBack,canUndo,onDeleteCard,onE
     try {
       const avoidClause=prevSentence?`\nDo NOT reuse or closely resemble this previous sentence: "${prevSentence}"`:"";
       // Pull a wide pool of words the user has studied, shuffled fresh each time
-      const learnedPool=Object.values(cardStates).flat().filter(c=>c.status==="known"||c.status==="weak");
-      const learnedSample=[...learnedPool].sort(()=>Math.random()-0.5).slice(0,60).map(c=>c.arabicBase).join("، ");
+      const learnedPool=learnedWordPool(cardStates,_contentFocus);
+      const learnedSample=sampleText(pickWords(learnedPool,60,_contentFocus),_contentFocus);
       const raw=await callClaudeWithTashkeel(
         `${currentStyle()}
 
@@ -5748,9 +5756,9 @@ function useAutoWords({decks,cardStates,saved,setSelDeckIds,setSelCardIds}) {
   const [customWords,setCustomWords]=useState(!!saved.customWords);
   useEffect(()=>{
     if(customWords) return;
-    const pool=smartWordPool(decks,cardStates);
+    const pool=smartWordPool(decks,cardStates,10,_contentFocus);
     setSelDeckIds(pool.deckIds);setSelCardIds(pool.cardIds);
-  },[customWords,decks,cardStates]);
+  },[customWords,decks,cardStates,_contentFocus]);
   return [customWords,setCustomWords];
 }
 function WordSource({profile,customWords,setCustomWords,count,accentVar,accentBgVar,accentBorderVar,children}) {
@@ -5972,7 +5980,7 @@ function ReadingScreen({profile,decks,cardStates,onBack,onFinish,onAddToFlashcar
   const generateTopics=async()=>{
     if(!selectedCards.length){showToast("Select at least one card.","error");return;}
     setTopicsLoading(true);
-    const vocabSample=[...selectedCards].sort(()=>Math.random()-0.5).slice(0,25).map(c=>c.english).join(", ");
+    const vocabSample=pickWords(selectedCards,25,_contentFocus).map(c=>c.english).join(", ");
     let t;
     try {
       const raw=await callClaude(`Generate 5 short reading topic titles (5-8 words each, in English) for an Arabic learner. Use themes typical of the Al-Arabiyya Bayna Yadayk curriculum — everyday Arab/Muslim life: family, food, the masjid, the market, neighbors, travel, prayer times, hospitality, school, work, holidays. Topics should naturally use these vocabulary words: ${vocabSample}. Return ONLY a JSON array: ["topic1","topic2","topic3","topic4","topic5"]`,400,"other",trackUsage);
@@ -5994,7 +6002,7 @@ function ReadingScreen({profile,decks,cardStates,onBack,onFinish,onAddToFlashcar
     const baseLenMap={short:"60-80",medium:"110-140",long:"180-220"};
     const MAX_VOCAB=20;
     let vocabCards=selectedCards;
-    if(vocabCards.length>MAX_VOCAB) vocabCards=[...vocabCards].sort(()=>Math.random()-0.5).slice(0,MAX_VOCAB);
+    if(vocabCards.length>MAX_VOCAB) vocabCards=pickWords(vocabCards,MAX_VOCAB,_contentFocus);
     const scaleFactor=Math.max(1,vocabCards.length/10);
     const scaleLen=(range)=>{const[lo,hi]=range.split("-").map(Number);return `${Math.round(lo*scaleFactor)}-${Math.round(hi*scaleFactor)}`;};
     const targetLen=scaleLen(baseLenMap[settings.length]||"110-140");
@@ -6006,8 +6014,8 @@ function ReadingScreen({profile,decks,cardStates,onBack,onFinish,onAddToFlashcar
     const topicClause=topic?`\nTopic/theme: "${topic}" — write the passage about this topic.`:"";
     // Bonus pool of words the learner has already studied — the LLM may use these
     // naturally, but they must NOT appear in vocabUsed (which drives highlighting).
-    const learnedPool=Object.values(cardStates).flat().filter(c=>c.status==="known"||c.status==="weak");
-    const learnedSample=[...learnedPool].sort(()=>Math.random()-0.5).slice(0,80).map(c=>c.arabicBase).join("، ");
+    const learnedPool=learnedWordPool(cardStates,_contentFocus);
+    const learnedSample=sampleText(pickWords(learnedPool,80,_contentFocus),_contentFocus);
     // Required vocab — pass ALL forms the card has, so the LLM can pick the
     // form that fits the sentence (past/present/imperative/masdar/plural/etc.)
     // rather than awkwardly forcing the base form everywhere.
@@ -6232,7 +6240,7 @@ function ListeningScreen({profile,decks,cardStates,onBack,onFinish,onAddToFlashc
   const generateTopics=async()=>{
     if(!selectedCards.length){showToast("Select at least one card.","error");return;}
     setTopicsLoading(true);
-    const vocabSample=[...selectedCards].sort(()=>Math.random()-0.5).slice(0,25).map(c=>c.english).join(", ");
+    const vocabSample=pickWords(selectedCards,25,_contentFocus).map(c=>c.english).join(", ");
     let t;
     try {
       const raw=await callClaude(`Generate 5 short listening topic titles (5-8 words, English) for an Arabic learner. Use themes typical of the Al-Arabiyya Bayna Yadayk curriculum — everyday Arab/Muslim life: family meals, the masjid, neighbors, the market, hospitality, travel, prayer, daily routines. Topics should naturally use these vocabulary words: ${vocabSample}. Return ONLY JSON: ["t1","t2","t3","t4","t5"]`,400,"other",trackUsage);
@@ -6249,7 +6257,7 @@ function ListeningScreen({profile,decks,cardStates,onBack,onFinish,onAddToFlashc
     setGenerating(true);setContent(null);setShowArabic(settings.showArabicDefault);setShowEnglish(settings.showEnglishDefault);
     const baseLenMap={short:"50-70",medium:"90-120",long:"160-200"};
     const MAX_VOCAB=20;let vocabCards=selectedCards;
-    if(vocabCards.length>MAX_VOCAB) vocabCards=[...vocabCards].sort(()=>Math.random()-0.5).slice(0,MAX_VOCAB);
+    if(vocabCards.length>MAX_VOCAB) vocabCards=pickWords(vocabCards,MAX_VOCAB,_contentFocus);
     const scaleFactor=Math.max(1,vocabCards.length/10);
     const scaleLen=(range)=>{const[lo,hi]=range.split("-").map(Number);return `${Math.round(lo*scaleFactor)}-${Math.round(hi*scaleFactor)}`;};
     const targetLen=scaleLen(baseLenMap[settings.length]||"90-120");
@@ -6259,8 +6267,8 @@ function ListeningScreen({profile,decks,cardStates,onBack,onFinish,onAddToFlashc
     const maxTok=Math.min(8000,Math.max(2000,Math.round(vocabCards.length*120*diffMult)));
     const topicClause=topic?`\nTopic/theme: "${topic}" — write about this topic.`:"";
     // Bonus pool — usable naturally but NOT to be highlighted (never in vocabUsed)
-    const learnedPool=Object.values(cardStates).flat().filter(c=>c.status==="known"||c.status==="weak");
-    const learnedSample=[...learnedPool].sort(()=>Math.random()-0.5).slice(0,80).map(c=>c.arabicBase).join("، ");
+    const learnedPool=learnedWordPool(cardStates,_contentFocus);
+    const learnedSample=sampleText(pickWords(learnedPool,80,_contentFocus),_contentFocus);
     // Pass ALL forms each card has — let the LLM pick whatever form fits the
     // spoken rhythm best.
     const formsBlock=vocabCards.map(c=>{
@@ -9762,10 +9770,10 @@ function ConversationScreen({profile,decks,cardStates,onBack,onFinish,trackUsage
   const generateTopics=async()=>{
     if(!selectedCards.length){showToast("Select at least one card.","error");return;}
     setLoading(true);setPhase("topics");
-    const vocabSample=selectedCards.sort(()=>Math.random()-0.5).slice(0,20);
+    const vocabSample=pickWords(selectedCards,20,_contentFocus);
     const vocabList=vocabSample.map(c=>`${c.english} (${c.arabicBase})`).join(", ");
     // Pick mission words (5-8 random from selection)
-    const mission=selectedCards.sort(()=>Math.random()-0.5).slice(0,Math.min(8,Math.max(5,Math.floor(selectedCards.length/5))));
+    const mission=pickWords(selectedCards,Math.min(8,Math.max(5,Math.floor(selectedCards.length/5))),_contentFocus);
     setMissionWords(mission);
     try {
       const raw=await callClaude(
@@ -9789,8 +9797,8 @@ Return ONLY valid JSON array: ["topic 1","topic 2","topic 3","topic 4"]`,
   const startWithTopic=async(topic)=>{
     setSelectedTopic(topic);setPhase("chat");setLoading(true);setMessages([]);setUsedMissionWords(new Set());setCorrections([]);setSessionFeedback(null);
     const missionList=missionWords.map(c=>`${c.english} (${c.arabicBase})`).join(", ");
-    const learnedPool=Object.values(cardStates).flat().filter(c=>c.status==="known"||c.status==="weak");
-    const learnedSample=[...learnedPool].sort(()=>Math.random()-0.5).slice(0,60).map(c=>c.arabicBase).join("، ");
+    const learnedPool=learnedWordPool(cardStates,_contentFocus);
+    const learnedSample=sampleText(pickWords(learnedPool,60,_contentFocus),_contentFocus);
     try {
       const raw=await callClaudeWithTashkeel(
         `${currentStyle()}
@@ -9840,8 +9848,8 @@ NON-NEGOTIABLE RULES:
 
     const missionList=missionWords.map(c=>`${c.english} (${c.arabicBase})`).join(", ");
     const history=messages.slice(-6).map(m=>`${m.role==="ai"?"Assistant":"User"}: ${m.text}`).join("\n");
-    const learnedPool=Object.values(cardStates).flat().filter(c=>c.status==="known"||c.status==="weak");
-    const learnedSample=[...learnedPool].sort(()=>Math.random()-0.5).slice(0,60).map(c=>c.arabicBase).join("، ");
+    const learnedPool=learnedWordPool(cardStates,_contentFocus);
+    const learnedSample=sampleText(pickWords(learnedPool,60,_contentFocus),_contentFocus);
     try {
       const raw=await callClaudeWithTashkeel(
         `${currentStyle()}
@@ -10669,8 +10677,8 @@ function MasterReviewScreen({decks,cardStates,onBack,onSwipeCard,onUndoSwipe,onD
     const arabicForm=card.forms?.[selForm];if(!arabicForm) return;
     setGenLoading(true);setGen(null);
     // Pull a wide pool of words the user has studied, shuffled fresh each time
-    const learnedPool=Object.values(cardStates).flat().filter(c=>c.status==="known"||c.status==="weak");
-    const learnedSample=[...learnedPool].sort(()=>Math.random()-0.5).slice(0,60).map(c=>c.arabicBase).join("، ");
+    const learnedPool=learnedWordPool(cardStates,_contentFocus);
+    const learnedSample=sampleText(pickWords(learnedPool,60,_contentFocus),_contentFocus);
     try {
       const raw=await callClaudeWithTashkeel(
         `${currentStyle()}
@@ -13776,11 +13784,12 @@ export default function App() {
     _styleLevels = effectiveStyleLevels(settings.styleLevels,profile?.workingLevel);
     _styleFocus = settings.styleFocus||"";
     _learnerLang = settings.nativeLanguage||profile?.nativeLanguage||"English";
+    _contentFocus = normFocus(settings.contentFocus);
     _styleOverrides = settings.styleOverrides||{};
     _sentenceLength = settings.sentenceLength||"short";
     _appSettingsMirror = settings;
     window.dispatchEvent(new Event("appSettingsMirror"));
-  },[profile?.nativeLanguage,settings.nativeLanguage,settings.writingStyle,settings.styleMix,settings.styleAuto,settings.styleLevels,profile?.workingLevel,settings.styleFocus,settings.styleOverrides,settings.sentenceLength,settings.model,settings.models,settings.imageModel,settings.orKey,settings.gKey,settings.ttsKey,settings.ttsVoice,settings.ttsSpeed,settings.sttKey,settings.sttEnabled,settings.convSilenceMs,settings.convFuzzyThreshold,settings.autoGenerateImage]);
+  },[profile?.nativeLanguage,settings.nativeLanguage,settings.writingStyle,settings.styleMix,settings.styleAuto,settings.styleLevels,profile?.workingLevel,settings.styleFocus,settings.styleOverrides,settings.sentenceLength,settings.contentFocus,settings.model,settings.models,settings.imageModel,settings.orKey,settings.gKey,settings.ttsKey,settings.ttsVoice,settings.ttsSpeed,settings.sttKey,settings.sttEnabled,settings.convSilenceMs,settings.convFuzzyThreshold,settings.autoGenerateImage]);
   const go=s=>setScreen(s);
 
   // Usage tracker function passed to all Claude calls
