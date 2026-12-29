@@ -63,6 +63,17 @@ test('re-factor keeps sentence, notes, review state and aids; clears needsLookup
  assert.equal(m.needsLookup,undefined);assert.equal(m.id,'c9');
 });
 
+test('re-factor to a different word updates the meaning too; same word keeps the learner\'s meaning; can be overridden',()=>{
+ const card={id:'c7',wordType:'verb',arabicBase:'كَتَمَ',english:'to write',forms:{past:'كَتَمَ'},source:{text:'',type:'sentence',name:''}};
+ const other=cardFromLookup({word:'كتب',baseForm:'كَتَبَ',meaning:'to write down',partOfSpeech:'verb',confidence:'high'},{surface:'كتب'});
+ assert.equal(refactorMerge(card,other).english,'to write down');
+ assert.equal(refactorMerge(card,other,{keepMeaning:true}).english,'to write');
+ const same=cardFromLookup({word:'كتم',baseForm:'كَتَمَ',meaning:'to conceal',partOfSpeech:'verb',confidence:'high'},{surface:'كتم'});
+ const mine={...card,english:'to hide (my wording)'};
+ assert.equal(refactorMerge(mine,same).english,'to hide (my wording)');
+ assert.equal(refactorMerge(mine,same,{keepMeaning:false}).english,'to conceal');
+});
+
 test('grammar card editor shows science, lesson, section, explanation and examples for fixing tags',()=>{
  const card={id:'g1',wordType:'grammar',english:'Simile types',arabicBase:'أَنْوَاعُ التَّشْبِيهِ',grammarScience:'balagha',lesson:'Level 9 · Lesson 7',section:'التشبيه',grammar:{explanation:'Five kinds of tashbih.',examples:[{ar:'زَيْدٌ كَالأَسَدِ',en:'mursal mujmal'}]}};
  const out=html(React.createElement(GrammarCardForm,{card,onSave(){},onBack(){}}));

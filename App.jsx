@@ -1749,9 +1749,14 @@ function QuickAddScreen({onBack,decks,cardStates,onAddToFlashcard,trackUsage}) {
 // on confirm. Context, notes, review state and aids are never overwritten.
 // ─────────────────────────────────────────────────────────────
 const REFACTOR_FORM_KEYS=["past","present","future","imperative","masdar","activePart","passivePart","singular","plural","masculine","feminine","harf"];
-function refactorMerge(card,next){
+const _bareAr=t=>String(t||"").replace(/[\u064B-\u065F\u0670\u0640]/g,"").replace(/\s+/g,"").trim();
+// True when the re-factor landed on a different word (not just different vowels) — then the old meaning belongs to the wrong word.
+const refactorBaseChanged=(card,next)=>!!next.arabicBase&&_bareAr(next.arabicBase)!==_bareAr(card.arabicBase);
+// opts.keepMeaning: true/false forces it; undefined = update the meaning when the base word changed (or the card had none).
+function refactorMerge(card,next,opts={}){
   const merged={...card,wordType:next.wordType,arabicBase:next.arabicBase||card.arabicBase,forms:{...(card.forms||{}),...next.forms}};
-  if(!card.english&&next.english) merged.english=next.english;
+  const keep=opts.keepMeaning!==undefined?opts.keepMeaning:!refactorBaseChanged(card,next);
+  if(next.english&&(!card.english||!keep)) merged.english=next.english;
   for(const k of ["root","gender","otherMeanings"]) if(next[k]) merged[k]=next[k];
   if(next.prepositionUncertain) merged.prepositionUncertain=true; else delete merged.prepositionUncertain;
   merged.lookupConfidence=next.lookupConfidence;
@@ -1761,6 +1766,7 @@ function refactorMerge(card,next){
 function RefactorSheet({card,onApply,onClose,trackUsage}) {
   const [state,setState]=useState({status:"loading"});
   const [attempt,setAttempt]=useState(0);
+  const [keepMeaning,setKeepMeaning]=useState(null); // null = automatic (update when the base word changed)
   useEffect(()=>{
     let cancelled=false;
     setState({status:"loading"});
@@ -1782,9 +1788,12 @@ function RefactorSheet({card,onApply,onClose,trackUsage}) {
     const add=(label,before,after)=>{ if((before||"")!==(after||"")) rows.push({label,before,after}); };
     add("Base form",card.arabicBase,next.arabicBase);
     add("Type",card.wordType,next.wordType);
+    if(next.english&&(next.english||"")!==(card.english||"")) rows.push({label:"Meaning",before:card.english,after:next.english,text:true});
     for(const k of REFACTOR_FORM_KEYS) if(next.forms[k]!==undefined) add(FORM_LABELS[k]||k,card.forms?.[k],next.forms[k]);
   }
   const low=state.status==="ready"&&(state.data.confidence==="low"||!state.data.baseForm);
+  const meaningRow=rows.find(r=>r.text);
+  const keepM=state.status==="ready"?(keepMeaning!==null?keepMeaning:!refactorBaseChanged(card,state.next)):true;
   return (
     <div className="overlay" onClick={e=>{ if(e.target===e.currentTarget) onClose(); }}>
       <div className="drawer" style={{maxHeight:"80vh",overflowY:"auto"}}>
@@ -1810,14 +1819,17 @@ function RefactorSheet({card,onApply,onClose,trackUsage}) {
             ):rows.map(r=>(
               <div key={r.label} style={{display:"grid",gridTemplateColumns:"84px 1fr 1fr",gap:8,alignItems:"center",fontSize:13}}>
                 <div style={{color:"var(--text3)",fontWeight:600}}>{r.label}</div>
-                <div className="ar" style={{fontSize:17,color:"var(--weak)",textDecoration:"line-through",textDecorationColor:"var(--weak)",opacity:.8}}>{r.before||"—"}</div>
-                <div className="ar" style={{fontSize:17,color:"var(--know)",fontWeight:600}}>{r.after||"—"}</div>
+                <div className={r.text?"":"ar"} style={{fontSize:r.text?14:17,color:"var(--weak)",textDecoration:keepM&&r.text?"none":"line-through",textDecorationColor:"var(--weak)",opacity:keepM&&r.text?1:.8}}>{r.before||"—"}</div>
+                <div className={r.text?"":"ar"} style={{fontSize:r.text?14:17,color:"var(--know)",fontWeight:600,opacity:keepM&&r.text?.45:1}}>{r.after||"—"}</div>
               </div>
             ))}
+            {meaningRow&&<div style={{display:"flex",alignItems:"center",gap:8,flexWrap:"wrap"}}>
+              <button className={`chip ${keepM?"":"chip-on"}`} onClick={()=>setKeepMeaning(!keepM)}>{keepM?"Keeping my meaning — tap to use the new one":"Using the new meaning — tap to keep mine"}</button>
+            </div>}
             <div style={{fontSize:11.5,color:"var(--text3)"}}>Your sentence, notes and review progress are kept.</div>
             <div style={{display:"flex",gap:8}}>
               <button className="btn" onClick={onClose} style={{flex:1,background:"var(--surface2)",color:"var(--text2)",padding:"11px"}}>Cancel</button>
-              <button className="btn btn-primary" disabled={rows.length===0} onClick={()=>{ onApply(refactorMerge(card,state.next)); onClose(); }} style={{flex:2,padding:"11px"}}><Check size={14}/> {low?"Apply anyway":"Apply changes"}</button>
+              <button className="btn btn-primary" disabled={rows.length===0} onClick={()=>{ onApply(refactorMerge(card,state.next,{keepMeaning:keepM})); onClose(); }} style={{flex:2,padding:"11px"}}><Check size={14}/> {low?"Apply anyway":"Apply changes"}</button>
             </div>
           </div>
         )}
