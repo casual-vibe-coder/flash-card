@@ -26,6 +26,7 @@ import { indexCards, mergeDeckCards } from "./card-merge.js";
 import { STYLES, styleById, buildStyleBlock, normalizeMix, DEFAULT_MIX, WEIGHT_LABELS, SENTENCE_LENGTHS, sentenceSpec } from "./writing-styles.js";
 import { emptyGame, levelInfo as gameLevelInfo, collectWord, award, QUEST_TARGET, XP } from "./watch-game.js";
 import { smartWordPool } from "./practice-words.js";
+import { IMAGE_STYLES, WEIGHT_LABELS as IMG_WEIGHTS, normalizeImageMix, imageStyleClause, imageIdeaHint, DEFAULT_IMAGE_MIX } from "./image-styles.js";
 import { pickWords, learnedPool as learnedWordPool, normFocus, sampleText } from "./content-focus.js";
 import { settingsPatch, mergeCloudSettings } from "./settings-sync.js";
 import { posKey, newerPos, resumeFrom } from "./watch-position.js";
@@ -626,6 +627,8 @@ const TAG_TO_IMAGE_MODEL = {
 // screen) — mirrors the settings values, like the other module-level config.
 const STYLE_FILES = import.meta.glob("./style-guides/*.md",{query:"?raw",import:"default",eager:true});
 const STYLE_DEFAULTS = Object.fromEntries(Object.entries(STYLE_FILES).map(([p,t])=>[p.replace(/^.*\//,"").replace(/\.md$/,""),t]));
+let _imageMix = null;      // image look: {sticker:3,...} weights (null = original sticker look)
+let _imageExtra = "";      // learner's own extra direction for images
 let _contentFocus = "blended"; // "blended" | "recent": which words generated content leans on (Settings)
 let _learnerLang = "English"; // language glosses/translations are written in
 let _styleId = "";            // legacy single-author choice
@@ -1463,7 +1466,7 @@ async function generateImage(prompt, trackFn=null) {
       headers:{"Content-Type":"application/json"},
       body:JSON.stringify({
         model,
-        prompt:`${prompt} Style: minimalist flat sticker illustration, single bold subject centered on a plain white background, vivid simple colors, thick clean outlines, slightly exaggerated for memorability, no text or letters anywhere in the image. STRICT RELIGIOUS CONSTRAINT — non-negotiable: absolutely NO eyes anywhere in the image. No human faces, no animal faces, no eyes of any kind (no dots, no slits, no glint, no abstract eye shapes). If a person or animal must appear, depict only from behind or as a featureless silhouette with no facial features at all. Prefer objects, symbols, scenery, or hands over people and animals.`,
+        prompt:`${prompt} ${imageStyleClause(_imageMix,_imageExtra)} STRICT RELIGIOUS CONSTRAINT — non-negotiable: absolutely NO eyes anywhere in the image. No human faces, no animal faces, no eyes of any kind (no dots, no slits, no glint, no abstract eye shapes). If a person or animal must appear, depict only from behind or as a featureless silhouette with no facial features at all. Prefer objects, symbols, scenery, or hands over people and animals.`,
         ..._gKey ? {apiKey:_gKey} : {},
       }),
     });
@@ -4138,6 +4141,19 @@ function SettingsScreen({settings,setSettings,onBack,onSetCaptureDeck,usage,user
           <div style={{fontSize:11.5,color:"var(--text3)",lineHeight:1.65,marginBottom:12}}>
             Used for the optional mnemonic image on flashcards. Requires the Google AI Studio API key below.
           </div>
+          {(()=>{const imix=normalizeImageMix(local.imageMix);const itotal=Object.values(imix).reduce((a,b)=>a+b,0);const def=Object.keys(imix).length===1&&imix.sticker===3;return <div style={{paddingTop:10,marginBottom:12,borderTop:"1px solid var(--border)"}}>
+            <div style={{fontSize:13,fontWeight:700,color:"var(--text)"}}>Image look</div>
+            <div style={{fontSize:11.5,color:"var(--text3)",lineHeight:1.55,margin:"2px 0 8px"}}>Pick one look or blend several. Every image still follows the no-eyes / no-faces rule, whatever you choose. Newer models (Nano Banana 2, Pro) follow these looks much better, especially "Realistic scene".</div>
+            {IMAGE_STYLES.map(st=>(
+              <div key={st.id} style={{display:"flex",alignItems:"center",gap:8,flexWrap:"wrap",marginBottom:6}}>
+                <div style={{width:112,fontSize:13,fontWeight:600}} title={st.blurb}>{st.label}</div>
+                {IMG_WEIGHTS.map((w,i)=><button key={w} className={`chip ${(imix[st.id]||0)===i?"chip-on":""}`} onClick={()=>set("imageMix",{...imix,[st.id]:i})}>{w}</button>)}
+                <span style={{fontSize:11.5,color:"var(--text3)"}}>{imix[st.id]?Math.round(imix[st.id]/itotal*100)+"%":""}</span>
+              </div>))}
+            <div style={{fontSize:11.5,color:"var(--text3)",marginBottom:8}}>{def?"Default: the original bold sticker look.":IMAGE_STYLES.filter(st=>imix[st.id]).map(st=>st.label).join(" + ")+" — "+IMAGE_STYLES.filter(st=>imix[st.id]).map(st=>st.blurb.toLowerCase()).slice(0,1)}
+              {!def&&<button className="chip" style={{marginLeft:8}} onClick={()=>set("imageMix",{...DEFAULT_IMAGE_MIX})}>Reset to default</button>}</div>
+            <textarea className="input" rows={2} placeholder="Optional: your own direction, e.g. warm colours, Middle-Eastern setting, morning light" value={local.imageExtra||""} onChange={e=>set("imageExtra",e.target.value.slice(0,300))} style={{fontSize:13}}/>
+          </div>;})()}
           <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,paddingTop:10,borderTop:"1px solid var(--border)"}}>
             <div style={{flex:1}}>
               <div style={{fontSize:13,fontWeight:700,color:"var(--text)"}}>Auto-generate images</div>
@@ -5375,7 +5391,7 @@ Word: "${card.english}" · Arabic form "${arabicForm}" (${formLabel})
 Generate:
 1) ONE Arabic sentence (${sentenceSpec(_sentenceLength)}) using EXACTLY: ${arabicForm}
 2) ${_learnerLang} translation
-3) A short mnemonic image idea (1-2 sentences) — ONE single iconic subject that visually captures the word's meaning. Think simple sticker-style flashcard art, not a busy scene. RELIGIOUS CONSTRAINT: do NOT describe people's faces, animal faces, or eyes of any kind. Prefer objects, symbols, scenery, hands, or back-views/silhouettes. Never mention eyes. No Arabic text in the image.${avoidClause}
+3) A short mnemonic image idea (1-2 sentences) — ONE single iconic subject that visually captures the word's meaning. ${imageIdeaHint(_imageMix)} RELIGIOUS CONSTRAINT: do NOT describe people's faces, animal faces, or eyes of any kind. Prefer objects, symbols, scenery, hands, or back-views/silhouettes. Never mention eyes. No Arabic text in the image.${avoidClause}
 
 QUALITY RULES — non-negotiable:
 - The sentence MUST sound natural and useful — like something a native speaker would actually say in daily life (at home, in the masjid, at the market, with family, while travelling). Bayna-Yadayk register: warm, contextual, culturally specific. Never textbook-stiff filler.
@@ -10700,7 +10716,7 @@ Word: "${card.english}" · Arabic form "${arabicForm}" (${FORM_LABELS[selForm]||
 Generate:
 1) ONE Arabic sentence (${sentenceSpec(_sentenceLength)}) using EXACTLY: ${arabicForm}
 2) ${_learnerLang} translation
-3) A short mnemonic image idea (1-2 sentences) — ONE single iconic subject that visually captures the word's meaning. Think simple sticker-style flashcard art, not a busy scene. RELIGIOUS CONSTRAINT: do NOT describe people's faces, animal faces, or eyes of any kind. Prefer objects, symbols, scenery, hands, or back-views/silhouettes. Never mention eyes. No Arabic text in the image.
+3) A short mnemonic image idea (1-2 sentences) — ONE single iconic subject that visually captures the word's meaning. ${imageIdeaHint(_imageMix)} RELIGIOUS CONSTRAINT: do NOT describe people's faces, animal faces, or eyes of any kind. Prefer objects, symbols, scenery, hands, or back-views/silhouettes. Never mention eyes. No Arabic text in the image.
 
 QUALITY RULES — non-negotiable:
 - Sentence sounds like a real native speaker in daily life (home, masjid, market, with family) — never textbook filler.
@@ -13797,11 +13813,13 @@ export default function App() {
     _styleFocus = settings.styleFocus||"";
     _learnerLang = settings.nativeLanguage||profile?.nativeLanguage||"English";
     _contentFocus = normFocus(settings.contentFocus);
+    _imageMix = settings.imageMix||null;
+    _imageExtra = settings.imageExtra||"";
     _styleOverrides = settings.styleOverrides||{};
     _sentenceLength = settings.sentenceLength||"short";
     _appSettingsMirror = settings;
     window.dispatchEvent(new Event("appSettingsMirror"));
-  },[profile?.nativeLanguage,settings.nativeLanguage,settings.writingStyle,settings.styleMix,settings.styleAuto,settings.styleLevels,profile?.workingLevel,settings.styleFocus,settings.styleOverrides,settings.sentenceLength,settings.contentFocus,settings.model,settings.models,settings.imageModel,settings.orKey,settings.gKey,settings.ttsKey,settings.ttsVoice,settings.ttsSpeed,settings.sttKey,settings.sttEnabled,settings.convSilenceMs,settings.convFuzzyThreshold,settings.autoGenerateImage]);
+  },[profile?.nativeLanguage,settings.nativeLanguage,settings.writingStyle,settings.styleMix,settings.styleAuto,settings.styleLevels,profile?.workingLevel,settings.styleFocus,settings.styleOverrides,settings.sentenceLength,settings.contentFocus,settings.imageMix,settings.imageExtra,settings.model,settings.models,settings.imageModel,settings.orKey,settings.gKey,settings.ttsKey,settings.ttsVoice,settings.ttsSpeed,settings.sttKey,settings.sttEnabled,settings.convSilenceMs,settings.convFuzzyThreshold,settings.autoGenerateImage]);
   const go=s=>setScreen(s);
 
   // Usage tracker function passed to all Claude calls
